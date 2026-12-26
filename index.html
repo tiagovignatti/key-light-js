@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="style.css">
   <script src="effects.js" defer></script>
   <script src="trim.js" defer></script>
+  <script src="takes.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -68,7 +69,8 @@
       <button type="button" class="primary" id="save-btn">Save video</button>
       <button type="button" id="share-btn" hidden>Share</button>
       <button type="button" id="original-btn" hidden>Save original</button>
-      <button type="button" id="discard-btn">Discard</button>
+      <button type="button" id="close-btn">Close</button>
+      <button type="button" id="delete-btn">Delete</button>
     </div>
   </div>
 
@@ -235,6 +237,18 @@
             <button type="button" class="switch" id="rec-sound" role="switch" aria-checked="true"></button>
           </div>
           <p class="section-note">Records the light and the camera, never these controls.</p>
+        </div>
+      </div>
+      <div class="section takes-section" id="takes" hidden>
+        <button type="button" class="section-head section-toggle" id="takes-toggle" aria-expanded="false" aria-controls="takes-body">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="m16 11 6-4v10l-6-4z"/></svg>
+          <span class="section-title">Recordings</span>
+          <span class="section-value" id="takes-summary"></span>
+          <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div class="section-body takes-body" id="takes-body">
+          <div class="takes-list" id="takes-list"></div>
+          <p class="section-note">Kept on this device until you delete them. Save the ones that matter.</p>
         </div>
       </div>
     </div>

@@ -268,7 +268,12 @@ const trimSliders = $('#trim-sliders');
 const originalBtn = $('#original-btn');
 const saveBtn = $('#save-btn');
 const shareBtn = $('#share-btn');
-const discardBtn = $('#discard-btn');
+const closeBtn = $('#close-btn');
+const deleteBtn = $('#delete-btn');
+const takesEl = $('#takes');
+const takesToggle = $('#takes-toggle');
+const takesSummary = $('#takes-summary');
+const takesList = $('#takes-list');
 const installSheet = $('#install');
 const sliders = {
   brightness: $('#brightness'), kelvin: $('#kelvin'), hue: $('#hue'), sat: $('#sat'),
@@ -628,6 +633,7 @@ for (const btn of qualityButtons) {
 lightToggle.addEventListener('click', () => expand(lightToggle));
 djToggle.addEventListener('click', () => expand(djToggle));
 recToggle.addEventListener('click', () => expand(recToggle));
+takesToggle.addEventListener('click', () => expand(takesToggle));
 recSoundBtn.addEventListener('click', () => setState({ recSound: !state.recSound }));
 recStartBtn.addEventListener('click', () => (rec.recorder ? stopRecording() : startRecording()));
 recStopBtn.addEventListener('click', stopRecording);
@@ -636,7 +642,8 @@ originalBtn.addEventListener('click', () => saveVideo(review.original.file));
 trimBtn.addEventListener('click', () => setState({ trimOn: !state.trimOn }));
 previewPlay.addEventListener('click', togglePreview);
 shareBtn.addEventListener('click', shareVideo);
-discardBtn.addEventListener('click', discardVideo);
+closeBtn.addEventListener('click', closeReview);
+deleteBtn.addEventListener('click', deleteReviewed);
 
 djBtn.addEventListener('click', () => setDj(!dj.on));
 softboxBtn.addEventListener('click', () => setState({ softbox: !state.softbox }));
@@ -1187,6 +1194,10 @@ function describeFormat(mimeType) {
 
 async function startRecording() {
   if (rec.recorder || rec.pending) return;
+  if (review.original && !review.take.stored) {
+    hud('Save or delete this video first: there was no room to keep it.', 4000);
+    return;
+  }
   if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) {
     hud("This browser can't record video.", 3000);
     return;
@@ -1215,20 +1226,34 @@ async function startRecording() {
   const output = canvas.captureStream(30);
   if (audio) output.addTrack(audio);
   const mimeType = pickMimeType(!!audio);
+  // About 0.2 bits per pixel: 12 Mbps at 1080p, 50 Mbps at 4K.
+  const videoBitsPerSecond = Math.round(width * height * 30 * 0.2);
   const chunks = [];
   let recorder;
+  let take;
+  let saver;
   try {
     recorder = new MediaRecorder(output, {
       ...(mimeType && { mimeType }),
-      // About 0.2 bits per pixel: 12 Mbps at 1080p, 50 Mbps at 4K.
-      videoBitsPerSecond: Math.round(width * height * 30 * 0.2),
+      videoBitsPerSecond,
       audioBitsPerSecond: 192000,
+      // Chrome only hands over an MP4 up to its last key frame, which can be many
+      // seconds back. One each second keeps the copy on disk that close behind.
+      videoKeyFrameIntervalDuration: 1000,
     });
     recorder.addEventListener('dataavailable', (e) => {
-      if (e.data.size) chunks.push(e.data);
+      if (!e.data.size) return;
+      rec.lastPiece = performance.now();
+      take.seconds = (rec.lastPiece - rec.started) / 1000;
+      chunks.push(e.data);
+      saver.write(e.data, take.seconds);
     });
-    recorder.addEventListener('stop', () => finishRecording(chunks, recorder.mimeType || mimeType, width, height));
+    recorder.addEventListener('stop', () => {
+      if (rec.recorder === recorder) stopRecording(); // It stopped on its own.
+      finishRecording(take, chunks, saver);
+    });
     recorder.start(1000);
+    take = newTake(recorder.mimeType || mimeType, width, height);
   } catch (err) {
     console.error(err);
     output.getTracks().forEach((track) => track.stop());
@@ -1237,13 +1262,25 @@ async function startRecording() {
     return;
   }
 
+  takes.persist();
+  warnIfFull(videoBitsPerSecond);
+  audio?.addEventListener('mute', () => {
+    if (rec.recorder === recorder) hud('The microphone was interrupted: check your sound.', 5000);
+  });
+  take.voice = !!audio && !dj.on;
+  // The copy on disk is the safety net. If it fails, the recording goes on in memory.
+  saver = takes.record(take, () => {
+    take.stored = false;
+    hud("This recording can't be kept on the device. Save the video when you stop.", 6000);
+  });
   Object.assign(rec, {
+    take, lastPiece: performance.now(),
     recorder, output, ctx, aspect, width, height,
-    pending: false, started: performance.now(), lastDraw: 0, voice: !!audio && !dj.on,
+    pending: false, started: performance.now(), lastDraw: 0, 
     raf: requestAnimationFrame(recordFrame),
     timer: setInterval(updateRecTime, 250),
   });
-  discardVideo();
+  closeReview();
   updateRecTime();
   recBar.hidden = false;
   hidePanel();
@@ -1254,7 +1291,7 @@ function recordFrame(now) {
   // About 30 frames a second, whatever the display's refresh rate.
   if (now - rec.lastDraw < 30) return;
   rec.lastDraw = now;
-  if (dj.on) rec.voice = false; // Music has no pauses to cut.
+  if (dj.on) rec.take.voice = false; // Music has no pauses to cut.
   const crop = cropRect(rec.aspect);
   drawScene(rec.ctx, crop, rec.width / crop.w);
 }
@@ -1262,39 +1299,118 @@ function recordFrame(now) {
 const formatTime = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 
 function updateRecTime() {
-  recTime.textContent = formatTime((performance.now() - rec.started) / 1000);
+  const now = performance.now();
+  recTime.textContent = formatTime((now - rec.started) / 1000);
+  // The browser hands over a piece about every second. A long silence means trouble,
+  // and it's better to know now than after ten minutes of talking.
+  if (now - rec.lastPiece > 6000) hud('The recording has stalled. Stop it and start again.', 1500);
 }
 
 function stopRecording() {
   if (!rec.recorder) return;
   cancelAnimationFrame(rec.raf);
   clearInterval(rec.timer);
-  rec.duration = (performance.now() - rec.started) / 1000;
-  rec.recorder.stop();
+  rec.take.seconds = (performance.now() - rec.started) / 1000;
+  if (rec.recorder.state !== 'inactive') rec.recorder.stop();
   rec.output.getTracks().forEach((track) => track.stop());
   rec.recorder = null;
   recBar.hidden = true;
   syncCropGuide();
 }
 
-function finishRecording(chunks, mimeType, width, height) {
+function newTake(mimeType, width, height) {
   const type = mimeType.split(';')[0] || 'video/webm';
   const d = new Date();
   const pad = (n) => String(n).padStart(2, '0');
   const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-  const file = new File(chunks, `key-light-${stamp}.${type === 'video/mp4' ? 'mp4' : 'webm'}`, { type });
-  openReview({ file, mimeType, width, height, duration: rec.duration }, rec.voice);
+  return {
+    id: d.getTime(), startedAt: d.getTime(), name: `key-light-${stamp}.${type === 'video/mp4' ? 'mp4' : 'webm'}`,
+    mimeType: mimeType || type, width, height, voice: false, seconds: 0, stored: true,
+  };
+}
+
+async function finishRecording(take, chunks, saver) {
+  const file = new File(chunks, take.name, { type: take.mimeType.split(';')[0] });
+  openReview(take, file);
+  await saver.finish(take.seconds);
+  if (review.take === take) syncReview();
+  listTakes();
+}
+
+async function warnIfFull(bitsPerSecond) {
+  const bytes = await takes.space();
+  if (bytes === null) return;
+  const minutes = bytes / (bitsPerSecond / 8) / 60;
+  if (minutes < 3) hud(`Only about ${Math.max(1, Math.floor(minutes))} min of space left. Delete old recordings.`, 5000);
+}
+
+// Closing the page would cut the recording short, so ask first.
+addEventListener('beforeunload', (e) => {
+  if (rec.recorder || (review.original && !review.take.stored)) e.preventDefault();
+});
+
+/* ---------- Recordings kept on the device ---------- */
+
+async function listTakes() {
+  let all = [];
+  try {
+    all = await takes.list();
+  } catch (err) {
+    console.error(err); // No storage in this browser: nothing was kept.
+  }
+  if (takesEl.hidden !== !all.length) {
+    takesEl.hidden = !all.length;
+    fitPanel();
+  }
+  const bytes = all.reduce((sum, take) => sum + take.bytes, 0);
+  takesSummary.textContent = `${all.length} · ${formatSize(bytes)}`;
+  takesList.replaceChildren(...all.map((take) => {
+    const btn = Object.assign(document.createElement('button'), { type: 'button', className: 'take' });
+    const when = new Date(take.startedAt).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    const details = Object.assign(document.createElement('span'), { textContent: `${formatTime(take.seconds)} · ${formatSize(take.bytes)}` });
+    btn.append(when, details);
+    btn.addEventListener('click', () => openTake(take));
+    return btn;
+  }));
+  return all;
+}
+
+async function openTake(take) {
+  if (rec.recorder) {
+    hud('Stop the recording first.', 2500);
+    return;
+  }
+  if (review.original && !review.take.stored) return;
+  try {
+    const file = await takes.file(take);
+    closeReview();
+    openReview({ ...take, stored: true }, file);
+  } catch (err) {
+    console.error(err);
+    hud("Couldn't open this recording.", 3000);
+  }
+}
+
+// A recording that never got to its end means the page went away while it ran.
+async function recoverTakes() {
+  const cut = (await listTakes()).find((take) => !take.done);
+  if (!cut || rec.recorder || review.original) return;
+  const take = { ...cut, done: true, recovered: true };
+  await takes.update(take);
+  await openTake(take);
 }
 
 /* ---------- Review: the preview and the pauses ---------- */
 
-// `original` is the recording, kept until it's discarded, so the pauses can be cut
-// again with other settings. `ready` is what Save and Share act on: the original, the
+// `original` is the recording as it was, so the pauses can be cut again with other
+// settings, and `take` its entry on the device. `ready` is what Save and Share act on: the original, the
 // exported cut, or null while the current settings haven't been exported.
-const review = { original: null, ready: null, sound: null, cuts: [], parts: [], exported: null, job: null, url: '', settings: '', reading: false, raf: 0 };
+const review = { take: null, original: null, ready: null, sound: null, cuts: [], parts: [], exported: null, job: null, url: '', settings: '', reading: false, raf: 0 };
 
-function openReview(original, voice) {
-  Object.assign(review, { original, url: URL.createObjectURL(original.file) });
+function openReview(take, file) {
+  const { mimeType, width, height, seconds, voice } = take;
+  const original = { file, mimeType, width, height, duration: seconds };
+  Object.assign(review, { take, original, url: URL.createObjectURL(file) });
   // iPhones show nothing until a video is moved off its first instant.
   previewVideo.src = `${review.url}#t=0.001`;
   hidePanel();
@@ -1343,7 +1459,8 @@ function syncReview() {
   if (!job) saveBtn.textContent = ready ? 'Save video' : 'Export';
   shareBtn.hidden = !ready || !navigator.canShare?.({ files: [ready.file] });
   originalBtn.hidden = !cutting;
-  savedTitle.textContent = ready ? 'Video ready' : 'Preview';
+  savedTitle.textContent = review.take.recovered && (!ready || ready === original) ? 'Recovered' : ready ? 'Video ready' : 'Preview';
+  closeBtn.hidden = !review.take.stored; // Closing would lose it.
   const before = cutting ? `, was ${formatTime(sound.duration)}` : '';
   savedInfo.textContent = ready
     ? `${formatTime(ready.duration)}${before}, ${ready.width} × ${ready.height}, ${formatSize(ready.file.size)}, ${describeFormat(ready.mimeType)}`
@@ -1485,15 +1602,39 @@ async function shareVideo() {
   }
 }
 
-function discardVideo() {
+function closeReview() {
   review.job?.abort();
   previewVideo.pause();
   previewVideo.removeAttribute('src');
   previewVideo.load();
   if (review.url) URL.revokeObjectURL(review.url);
-  Object.assign(review, { original: null, ready: null, sound: null, cuts: [], parts: [], exported: null, job: null, url: '', settings: '', reading: false });
+  Object.assign(review, {
+    take: null, original: null, ready: null, sound: null, cuts: [], parts: [], exported: null, job: null, url: '', settings: '', reading: false,
+  });
   savedEl.hidden = true;
   trimEl.hidden = true;
+  disarmDelete();
+}
+
+// Deleting is for good, so it takes a second tap.
+let deleteTimer = 0;
+function disarmDelete() {
+  clearTimeout(deleteTimer);
+  deleteBtn.classList.remove('armed');
+  deleteBtn.textContent = 'Delete';
+}
+
+async function deleteReviewed() {
+  if (!deleteBtn.classList.contains('armed')) {
+    deleteBtn.classList.add('armed');
+    deleteBtn.textContent = 'Delete for good?';
+    deleteTimer = setTimeout(disarmDelete, 4000);
+    return;
+  }
+  const { id } = review.take;
+  closeReview();
+  await takes.remove(id).catch((err) => console.error(err));
+  listTakes();
 }
 
 /* ---------- Sharing ---------- */
@@ -1587,6 +1728,7 @@ syncFullscreen();
 fitPanel();
 showPanel(5000);
 keepAwake();
+recoverTakes();
 
 if ('serviceWorker' in navigator && isSecureContext) {
   addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
