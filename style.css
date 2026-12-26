@@ -910,6 +910,41 @@ label.section-title {
   background: #b3261e;
 }
 
+/* What's worn can change in the middle of a recording. */
+.rec-wear {
+  display: flex;
+  gap: 2px;
+}
+
+.rec-bar .wear {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  padding: 0;
+  background: none;
+  color: var(--ink-2);
+}
+
+.rec-bar .wear[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.wear svg,
+.wear-chips svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.wear-chips {
+  margin-top: 5px;
+}
+
 /* Everything recorded and not deleted yet. */
 .takes-body:not(.open) {
   display: none;

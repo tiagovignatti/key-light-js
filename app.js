@@ -9,8 +9,10 @@ const DEFAULTS = {
   mode: 'light', light: 'white', kelvin: 4500, hue: 210, sat: 60, brightness: 100, softbox: true,
   djPattern: 'spectrum', djSensitivity: 60,
   camEffect: 'none', recCrop: '9:16', recQuality: 1080, recSound: true,
-  trimOn: true, trimCut: 50, trimRoom: 150,
+  trimOn: true, trimCut: 50, trimRoom: 150, wear: [], wore: false,
 };
+// What can be worn in the bubble; gear.js draws them.
+const WEAR = ['glasses', 'cap', 'mustache'];
 // Recording shapes as width / height; 0 means the window's own shape.
 const CROPS = { '9:16': 9 / 16, '4:5': 4 / 5, '1:1': 1, '16:9': 16 / 9, screen: 0 };
 // Size of one nudge step (fine adjustment); a coarse step is five of these.
@@ -129,6 +131,8 @@ function sanitize(s) {
     recCrop: s.recCrop in CROPS ? s.recCrop : DEFAULTS.recCrop,
     recQuality: +s.recQuality === 2160 ? 2160 : 1080,
     recSound: s.recSound !== false,
+    wear: WEAR.filter((name) => Array.isArray(s.wear) && s.wear.includes(name)),
+    wore: s.wore === true, // Has ever put something on, so it's worth getting ready early.
     trimOn: s.trimOn !== false,
     trimCut: clamp(Math.round(toNumber(s.trimCut, DEFAULTS.trimCut)), 0, 100),
     trimRoom: clamp(Math.round(toNumber(s.trimRoom, DEFAULTS.trimRoom)), 0, 500),
@@ -243,6 +247,8 @@ const camBtn = $('#cam-btn');
 const camSwitchBtn = $('#cam-switch');
 const fxBody = $('#fx-body');
 const effectButtons = $$('[data-effect]');
+const wearButtons = $$('[data-wear]');
+const recWear = $('#rec-wear');
 const cropGuide = $('#crop-guide');
 const recToggle = $('#rec-toggle');
 const recSummary = $('#rec-summary');
@@ -333,6 +339,7 @@ function render(animate = false) {
   djWarning.hidden = !pattern.warning;
 
   for (const btn of effectButtons) btn.setAttribute('aria-pressed', btn.dataset.effect === state.camEffect);
+  for (const btn of wearButtons) btn.setAttribute('aria-pressed', state.wear.includes(btn.dataset.wear));
   for (const btn of cropButtons) btn.setAttribute('aria-pressed', btn.dataset.crop === state.recCrop);
   for (const btn of qualityButtons) btn.setAttribute('aria-pressed', +btn.dataset.quality === state.recQuality);
   recSoundBtn.setAttribute('aria-checked', state.recSound);
@@ -623,6 +630,9 @@ for (const btn of patternButtons) {
 for (const btn of effectButtons) {
   btn.addEventListener('click', () => setState({ camEffect: btn.dataset.effect }));
 }
+for (const btn of wearButtons) {
+  btn.addEventListener('click', () => toggleWear(btn.dataset.wear));
+}
 for (const btn of cropButtons) {
   btn.addEventListener('click', () => setState({ recCrop: btn.dataset.crop }));
 }
@@ -772,6 +782,7 @@ async function setMirror(on) {
           fxRaf = requestAnimationFrame(effectFrame);
         }
         listCameras();
+        if (state.wore) readyGear();
       }
     } catch (err) {
       const message = {
@@ -860,11 +871,15 @@ function effectFrame(now) {
   fxRaf = requestAnimationFrame(effectFrame);
   // Leave the GPU and the main thread to the video being read or written.
   if (review.reading || review.job) return;
+  const dressed = gear.draw && (state.wear.length > 0 || gear.busy());
+  // Finding the face takes a while, so do it once per camera frame, not per screen frame.
+  if (dressed && !newFrame) return;
   const dt = fxLast ? Math.min(0.1, (now - fxLast) / 1000) : 0;
   fxLast = now;
   const beat = dj.on ? dj.env : 0;
   // Animations run faster on beats, so the effects jump with the music.
   fxPhase += dt * (1 + 3 * beat);
+  if (dressed) gear.look(mirrorVideo);
   try {
     renderEffect(mirrorVideo, state.camEffect, { time: fxPhase, beat, beats: dj.on ? dj.beats : Math.floor(fxPhase / 2), mirrored });
   } catch (err) {
@@ -875,6 +890,91 @@ function effectFrame(now) {
     mirrorCanvas.hidden = true;
     syncCamera();
   }
+  if (dressed && renderEffect) dress(now);
+  else gearCanvas.hidden = true;
+}
+
+/* ---------- Things to wear ---------- */
+
+// gear.js, its libraries and the face model are about 7 MB to download, so they only
+// load once something is put on. Until then, and if anything goes wrong, the bubble
+// shows the plain camera: a recording never depends on them.
+let gearCanvas = $('#gear-canvas');
+let gear = {};
+let gearLoading = null;
+let newFrame = true;
+let gearBroke = -Infinity;
+
+function watchFrames() {
+  if (!mirrorVideo.requestVideoFrameCallback) return; // Then every screen frame counts as new.
+  mirrorVideo.requestVideoFrameCallback(() => {
+    newFrame = true;
+    watchFrames();
+  });
+}
+watchFrames();
+
+function loadGear() {
+  if (gear.draw || !renderEffect) return gearLoading;
+  gearLoading ||= import('./gear.js')
+    .then(({ createGear }) => createGear(gearCanvas))
+    .then((ready) => { gear = ready; })
+    .finally(() => { gearLoading = null; });
+  return gearLoading;
+}
+
+function dropGear() {
+  gear = {};
+  // A canvas keeps its broken context for good, so the next try gets a new one.
+  const fresh = Object.assign(document.createElement('canvas'), { id: 'gear-canvas', hidden: true });
+  gearCanvas.replaceWith(fresh);
+  gearCanvas = fresh;
+}
+
+function dress(now) {
+  if (mirrorVideo.requestVideoFrameCallback) newFrame = false;
+  try {
+    if (!gear.draw(mirrorCanvas, state.wear, mirrored, now)) throw new Error('The graphics context was lost');
+    gearCanvas.hidden = false;
+  } catch (err) {
+    console.error(err);
+    dropGear();
+    // Phones take graphics away from pages in the background, so try once more.
+    if (now - gearBroke > 10_000) readyGear();
+    else {
+      setState({ wear: [] });
+      hud("That can't be worn right now. The camera goes on without it.", 3500);
+    }
+    gearBroke = now;
+  }
+}
+
+async function readyGear() {
+  try {
+    await loadGear();
+  } catch (err) {
+    console.error(err);
+    dropGear();
+    if (!state.wear.length) return;
+    setState({ wear: [] });
+    hud("Couldn't get what you wear ready. Check your connection and try again.", 3500);
+  }
+}
+
+function wearKey(name) {
+  if (stream && renderEffect) toggleWear(name);
+  else hud('Turn the camera on first, in Studio.', 2500);
+}
+
+async function toggleWear(name) {
+  const on = !state.wear.includes(name);
+  setState({ wear: on ? [...state.wear, name] : state.wear.filter((other) => other !== name), wore: true });
+  if (on) hud($(`.chip[data-wear="${name}"]`).textContent);
+  if (!on || gear.draw || !stream) return;
+  const slow = setTimeout(() => hud('Getting it ready…', 20000), 400);
+  await readyGear();
+  clearTimeout(slow);
+  if (hudEl.textContent === 'Getting it ready…') hud('Ready');
 }
 
 function nextEffect() {
@@ -1144,7 +1244,7 @@ function drawScene(ctx, crop, scale) {
     ctx.arc(r.x + r.width / 2, r.y + r.height / 2, r.width / 2, 0, 2 * Math.PI);
     ctx.clip();
     if (renderEffect) {
-      ctx.drawImage(mirrorCanvas, r.x, r.y, r.width, r.height);
+      ctx.drawImage(gearCanvas.hidden ? mirrorCanvas : gearCanvas, r.x, r.y, r.width, r.height);
     } else {
       // No WebGL: crop the video to a square and mirror it, like the CSS does.
       const { videoWidth: vw, videoHeight: vh } = mirrorVideo;
@@ -1282,6 +1382,7 @@ async function startRecording() {
   });
   closeReview();
   updateRecTime();
+  recWear.hidden = !stream || !renderEffect;
   recBar.hidden = false;
   hidePanel();
 }
@@ -1697,6 +1798,9 @@ addEventListener('keydown', (e) => {
       v: switchCamera,
       p: nextPattern,
       e: nextEffect,
+      g: () => wearKey('glasses'),
+      h: () => wearKey('cap'),
+      t: () => wearKey('mustache'),
       r: () => {
         if (state.mode !== 'studio') hud('Recording is in Studio: press M.', 2500);
         else if (rec.recorder) stopRecording();

@@ -2,7 +2,7 @@
 
 A fullscreen key light for video calls. It's a web app: open it on a spare phone, tablet or monitor next to your camera and use the screen as a light, with adjustable brightness, color temperature (2500–9000K) and color.
 
-Plain HTML, CSS and JavaScript with no build step. One library, [Mediabunny](https://mediabunny.dev), is included in `vendor/` and only runs after a recording, to cut its pauses.
+Plain HTML, CSS and JavaScript with no build step. A few libraries are included in `vendor/`, and each only loads when it's needed: [Mediabunny](https://mediabunny.dev) to cut pauses, [MediaPipe](https://github.com/google-ai-edge/mediapipe) and [three.js](https://threejs.org) for things to wear. The camera, the sound and the recordings never leave your device.
 
 ## What it's for
 
@@ -53,6 +53,7 @@ For the most light, turn the device's own brightness all the way up. A web page 
 | Camera on or off, in Studio | Camera switch | <kbd>M</kbd> |
 | Switch camera | Switch, next to Camera | <kbd>V</kbd> |
 | Next camera effect | Effect buttons | <kbd>E</kbd> |
+| Glasses, cap or mustache on or off, in Studio | Their buttons, also while recording | <kbd>G</kbd> <kbd>H</kbd> <kbd>T</kbd> |
 | DJ sync on or off, in Studio | DJ sync switch | <kbd>D</kbd> |
 | Next DJ pattern | Pattern buttons, behind the pattern's name | <kbd>P</kbd> |
 | Start or stop recording, in Studio | Record | <kbd>R</kbd> |
@@ -74,6 +75,12 @@ Pick an effect. They run as WebGL shaders, on the camera's full resolution.
 - **Pop art, Thermal, Comic, Glitch and 8-bit** are for fun, and move with the beat while DJ sync is on.
 
 When there's more than one camera, Switch appears next to Camera. On phones it flips between the front and back cameras; on computers it steps through the connected cameras. Cameras that face you are mirrored, and the back camera shows the world as it is, in the light and in recordings.
+
+### Things to wear
+
+Put on glasses with amber lenses, a cap or a mustache, or any mix of them. They're 3D, follow your head as it turns, and show live in the bubble and in the recording. While recording, the buttons next to the time put them on and take them off.
+
+The first time takes a moment, to download the face model and the libraries (about 7 MB). After that they also work offline. If they ever fail, the bubble goes back to the plain camera and the recording goes on.
 
 ### DJ sync
 
@@ -103,6 +110,10 @@ Press Record. Next to it are the shape, quality and sound; tap them to change:
 
 Recordings aren't screen captures. Every frame, the light, softbox and camera are drawn again into an offscreen canvas at the output size, so the video is sharp at 4K even on a small screen, works on phones, and never shows the controls. You can open the controls and change the light, DJ pattern or effect while recording.
 
+Recordings are kept on the device while they run: about once a second, what was just recorded is written to the browser's storage. If the page crashes, the battery dies or the tab is closed, open Key Light again and the recording comes back, up to its last second or two.
+
+Everything you record is listed under Recordings in Studio until you delete it. That's a safety net, not an archive: the browser may clear it if you clear the site's data, or, in Safari, if you don't open Key Light for a while. Adding it to the Home Screen makes that less likely. Save the videos that matter. If there's no room to keep a recording, Key Light says so, and the recording goes on in memory.
+
 When you stop, a preview opens. Save video downloads the file, and Share opens the share sheet where available, for example to save to Photos on iPhone. Recordings stop when you leave the page.
 
 The file is an MP4 with H.264 video wherever the browser can write one, which is what WhatsApp, Instagram and the rest expect; the Video ready line says what you got. Sound is AAC where the browser has an encoder, as Safari and Chrome on Windows and macOS do. Chrome on Linux has none and records Opus sound instead, which plays on Android and computers but not on iPhones. Firefox can only write WebM.
@@ -114,7 +125,7 @@ After a recording with sound, the preview plays without the pauses. Under it, th
 - **Cut:** more takes out shorter pauses and quieter sounds, such as breaths. It goes from pauses of 1.5 seconds down to 0.2.
 - **Breathing room:** the silence left before and after each stretch of speech, up to half a second. Raise it if words sound clipped or the speech feels rushed.
 
-Export writes the shorter video, on your device. Then you can save or share it. The recording itself is kept until you discard it or start another, so you can change the sliders and export again, or use Save original. Turn off Cut pauses to keep the video as it is.
+Export writes the shorter video, on your device. Then you can save or share it. The recording itself is kept, so you can change the sliders and export again, or use Save original. Turn off Cut pauses to keep the video as it is.
 
 The preview jumps over each cut and can stutter there; the exported video doesn't.
 
@@ -133,6 +144,10 @@ The address always reflects the current light, so you can bookmark or share a se
 
 - `index.html`, `style.css`, `app.js`: the app
 - `effects.js`: the camera effect shaders
+- `gear.js`: finds the head and draws what's worn
+- `takes.js`: keeps the recordings on the device
 - `trim.js`: finds the pauses and writes the shorter video
 - `vendor/mediabunny.min.mjs`: [Mediabunny](https://github.com/Vanilagy/mediabunny) 1.66.4, unmodified, under the MPL 2.0
+- `vendor/three/`: [three.js](https://threejs.org) 0.185.1, unmodified, under the MIT license
+- `vendor/mediapipe/`: [MediaPipe Tasks Vision](https://www.npmjs.com/package/@mediapipe/tasks-vision) 0.10.21 and its [Face Landmarker model](https://developers.google.com/edge/mediapipe/solutions/vision/face_landmarker), unmodified, under the Apache License 2.0. `canonical-face.json` is the face mesh from inside the model. Before updating, check what the new version sends: 1.5.0 reports usage to a Google server, and this one doesn't
 - `manifest.webmanifest`, `sw.js`, `icons/`: install and offline support. The service worker is network-first, so edits show up on the next load. Bump `CACHE` in `sw.js` when you add or rename files.
