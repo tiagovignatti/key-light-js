@@ -1,12 +1,14 @@
 'use strict';
 
 // Bump when the list of files changes. Contents refresh on their own (network first).
-const CACHE = 'key-light-v2';
+const CACHE = 'key-light-v3';
 const ASSETS = [
   './',
   'index.html',
   'style.css',
   'effects.js',
+  'trim.js',
+  'vendor/mediabunny.min.mjs',
   'app.js',
   'manifest.webmanifest',
   'icons/icon.svg',

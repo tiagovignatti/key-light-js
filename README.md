@@ -2,7 +2,7 @@
 
 A fullscreen key light for video calls. It's a web app: open it on a spare phone, tablet or monitor next to your camera and use the screen as a light, with adjustable brightness, color temperature (2500–9000K) and color.
 
-Plain HTML, CSS and JavaScript with no build step and no dependencies.
+Plain HTML, CSS and JavaScript with no build step. One library, [Mediabunny](https://mediabunny.dev), is included in `vendor/` and only runs after a recording, to cut its pauses.
 
 ## What it's for
 
@@ -103,9 +103,22 @@ Press Record. Next to it are the shape, quality and sound; tap them to change:
 
 Recordings aren't screen captures. Every frame, the light, softbox and camera are drawn again into an offscreen canvas at the output size, so the video is sharp at 4K even on a small screen, works on phones, and never shows the controls. You can open the controls and change the light, DJ pattern or effect while recording.
 
-When you stop, Save video downloads the file, and Share opens the share sheet where available, for example to save to Photos on iPhone. Recordings stop when you leave the page.
+When you stop, a preview opens. Save video downloads the file, and Share opens the share sheet where available, for example to save to Photos on iPhone. Recordings stop when you leave the page.
 
 The file is an MP4 with H.264 video wherever the browser can write one, which is what WhatsApp, Instagram and the rest expect; the Video ready line says what you got. Sound is AAC where the browser has an encoder, as Safari and Chrome on Windows and macOS do. Chrome on Linux has none and records Opus sound instead, which plays on Android and computers but not on iPhones. Firefox can only write WebM.
+
+### Cutting pauses
+
+After a recording with sound, the preview plays without the pauses. Under it, the sound is drawn as bars, with what gets cut faded out; tap them to jump. Two sliders change the result as you move them:
+
+- **Cut:** more takes out shorter pauses and quieter sounds, such as breaths. It goes from pauses of 1.5 seconds down to 0.2.
+- **Breathing room:** the silence left before and after each stretch of speech, up to half a second. Raise it if words sound clipped or the speech feels rushed.
+
+Export writes the shorter video, on your device. Then you can save or share it. The recording itself is kept until you discard it or start another, so you can change the sliders and export again, or use Save original. Turn off Cut pauses to keep the video as it is.
+
+The preview jumps over each cut and can stutter there; the exported video doesn't.
+
+This needs WebCodecs for video and sound: Safari 26 or later, or a recent Chrome or Edge. Elsewhere the preview opens without it. It's also left out of recordings made with DJ sync on, since music has no pauses to find.
 
 ## Links
 
@@ -120,4 +133,6 @@ The address always reflects the current light, so you can bookmark or share a se
 
 - `index.html`, `style.css`, `app.js`: the app
 - `effects.js`: the camera effect shaders
+- `trim.js`: finds the pauses and writes the shorter video
+- `vendor/mediabunny.min.mjs`: [Mediabunny](https://github.com/Vanilagy/mediabunny) 1.66.4, unmodified, under the MPL 2.0
 - `manifest.webmanifest`, `sw.js`, `icons/`: install and offline support. The service worker is network-first, so edits show up on the next load. Bump `CACHE` in `sw.js` when you add or rename files.

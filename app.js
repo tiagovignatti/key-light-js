@@ -9,6 +9,7 @@ const DEFAULTS = {
   mode: 'light', light: 'white', kelvin: 4500, hue: 210, sat: 60, brightness: 100, softbox: true,
   djPattern: 'spectrum', djSensitivity: 60,
   camEffect: 'none', recCrop: '9:16', recQuality: 1080, recSound: true,
+  trimOn: true, trimCut: 50, trimRoom: 150,
 };
 // Recording shapes as width / height; 0 means the window's own shape.
 const CROPS = { '9:16': 9 / 16, '4:5': 4 / 5, '1:1': 1, '16:9': 16 / 9, screen: 0 };
@@ -128,6 +129,9 @@ function sanitize(s) {
     recCrop: s.recCrop in CROPS ? s.recCrop : DEFAULTS.recCrop,
     recQuality: +s.recQuality === 2160 ? 2160 : 1080,
     recSound: s.recSound !== false,
+    trimOn: s.trimOn !== false,
+    trimCut: clamp(Math.round(toNumber(s.trimCut, DEFAULTS.trimCut)), 0, 100),
+    trimRoom: clamp(Math.round(toNumber(s.trimRoom, DEFAULTS.trimRoom)), 0, 500),
   };
 }
 
@@ -252,18 +256,27 @@ const recBar = $('#rec-bar');
 const recTime = $('#rec-time');
 const recStopBtn = $('#rec-stop');
 const savedEl = $('#saved');
+const savedTitle = $('#saved-title');
 const savedInfo = $('#saved-info');
+const previewVideo = $('#preview-video');
+const previewPlay = $('#preview-play');
+const trimEl = $('#trim');
+const trimWave = $('#trim-wave');
+const trimBtn = $('#trim-btn');
+const trimCount = $('#trim-count');
+const trimSliders = $('#trim-sliders');
+const originalBtn = $('#original-btn');
 const saveBtn = $('#save-btn');
 const shareBtn = $('#share-btn');
 const discardBtn = $('#discard-btn');
 const installSheet = $('#install');
 const sliders = {
   brightness: $('#brightness'), kelvin: $('#kelvin'), hue: $('#hue'), sat: $('#sat'),
-  djSensitivity: $('#dj-sensitivity'),
+  djSensitivity: $('#dj-sensitivity'), trimCut: $('#trim-cut'), trimRoom: $('#trim-room'),
 };
 const outputs = {
   brightness: $('#brightness-out'), kelvin: $('#kelvin-out'), hue: $('#hue-out'), sat: $('#sat-out'),
-  djSensitivity: $('#dj-sensitivity-out'),
+  djSensitivity: $('#dj-sensitivity-out'), trimCut: $('#trim-cut-out'), trimRoom: $('#trim-room-out'),
 };
 
 // The light's current color, also read by the recorder.
@@ -302,6 +315,10 @@ function render(animate = false) {
   setSlider('hue', state.hue, `${state.hue}°`, pureHue);
   setSlider('sat', state.sat, `${state.sat}%`, base, `linear-gradient(to right, #fff, ${rgbCss(pureHue)})`);
   setSlider('djSensitivity', state.djSensitivity, `${state.djSensitivity}%`, [255, 255, 255]);
+  setSlider('trimCut', state.trimCut, `${state.trimCut}%`, [255, 255, 255]);
+  setSlider('trimRoom', state.trimRoom, `${(state.trimRoom / 1000).toFixed(2)} s`, [255, 255, 255]);
+  trimBtn.setAttribute('aria-checked', state.trimOn);
+  syncReview();
 
   const pattern = PATTERNS[state.djPattern];
   for (const btn of patternButtons) btn.setAttribute('aria-pressed', btn.dataset.pattern === state.djPattern);
@@ -614,7 +631,10 @@ recToggle.addEventListener('click', () => expand(recToggle));
 recSoundBtn.addEventListener('click', () => setState({ recSound: !state.recSound }));
 recStartBtn.addEventListener('click', () => (rec.recorder ? stopRecording() : startRecording()));
 recStopBtn.addEventListener('click', stopRecording);
-saveBtn.addEventListener('click', saveVideo);
+saveBtn.addEventListener('click', () => (review.ready ? saveVideo(review.ready.file) : exportCut()));
+originalBtn.addEventListener('click', () => saveVideo(review.original.file));
+trimBtn.addEventListener('click', () => setState({ trimOn: !state.trimOn }));
+previewPlay.addEventListener('click', togglePreview);
 shareBtn.addEventListener('click', shareVideo);
 discardBtn.addEventListener('click', discardVideo);
 
@@ -690,6 +710,7 @@ document.addEventListener('visibilitychange', () => {
     keepAwake();
   } else {
     stopRecording();
+    previewVideo.pause();
     if (stream) setMirror(false);
     setDj(false);
   }
@@ -830,6 +851,8 @@ let fxPhase = 0;
 
 function effectFrame(now) {
   fxRaf = requestAnimationFrame(effectFrame);
+  // Leave the GPU and the main thread to the video being read or written.
+  if (review.reading || review.job) return;
   const dt = fxLast ? Math.min(0.1, (now - fxLast) / 1000) : 0;
   fxLast = now;
   const beat = dj.on ? dj.env : 0;
@@ -1045,7 +1068,7 @@ function nextPattern() {
 // Recordings aren't screen captures: every frame, the light, softbox and camera are
 // redrawn into an offscreen canvas at the output size. That keeps them sharp at any
 // resolution, works on phones, and leaves the controls out.
-const rec = { recorder: null, pending: false, result: null };
+const rec = { recorder: null, pending: false };
 
 // The part of the window that gets recorded: the largest rectangle of the given
 // shape, centered on the camera mirror as far as the window allows.
@@ -1216,7 +1239,7 @@ async function startRecording() {
 
   Object.assign(rec, {
     recorder, output, ctx, aspect, width, height,
-    pending: false, started: performance.now(), lastDraw: 0,
+    pending: false, started: performance.now(), lastDraw: 0, voice: !!audio && !dj.on,
     raf: requestAnimationFrame(recordFrame),
     timer: setInterval(updateRecTime, 250),
   });
@@ -1231,6 +1254,7 @@ function recordFrame(now) {
   // About 30 frames a second, whatever the display's refresh rate.
   if (now - rec.lastDraw < 30) return;
   rec.lastDraw = now;
+  if (dj.on) rec.voice = false; // Music has no pauses to cut.
   const crop = cropRect(rec.aspect);
   drawScene(rec.ctx, crop, rec.width / crop.w);
 }
@@ -1259,17 +1283,194 @@ function finishRecording(chunks, mimeType, width, height) {
   const pad = (n) => String(n).padStart(2, '0');
   const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
   const file = new File(chunks, `key-light-${stamp}.${type === 'video/mp4' ? 'mp4' : 'webm'}`, { type });
-  rec.result = file;
-
-  const megabytes = file.size / 1e6;
-  savedInfo.textContent = `${formatTime(rec.duration)}, ${width} × ${height}, ${megabytes < 10 ? megabytes.toFixed(1) : Math.round(megabytes)} MB, ${describeFormat(mimeType)}`;
-  shareBtn.hidden = !navigator.canShare?.({ files: [file] });
-  savedEl.hidden = false;
+  openReview({ file, mimeType, width, height, duration: rec.duration }, rec.voice);
 }
 
-function saveVideo() {
-  const url = URL.createObjectURL(rec.result);
-  const link = Object.assign(document.createElement('a'), { href: url, download: rec.result.name });
+/* ---------- Review: the preview and the pauses ---------- */
+
+// `original` is the recording, kept until it's discarded, so the pauses can be cut
+// again with other settings. `ready` is what Save and Share act on: the original, the
+// exported cut, or null while the current settings haven't been exported.
+const review = { original: null, ready: null, sound: null, cuts: [], parts: [], exported: null, job: null, url: '', settings: '', reading: false, raf: 0 };
+
+function openReview(original, voice) {
+  Object.assign(review, { original, url: URL.createObjectURL(original.file) });
+  // iPhones show nothing until a video is moved off its first instant.
+  previewVideo.src = `${review.url}#t=0.001`;
+  hidePanel();
+  savedEl.hidden = false;
+  savedEl.scrollTop = 0;
+  syncReview();
+
+  if (!voice || !canTrim()) return;
+  review.reading = true;
+  readLevels(original.file).then((sound) => {
+    if (review.original !== original || !sound) return;
+    review.sound = sound;
+    syncReview();
+  }).catch((err) => {
+    console.error(err); // The recording can still be saved as it is.
+  }).finally(() => {
+    if (review.original === original) review.reading = false;
+  });
+}
+
+const partsDuration = (parts) => parts.reduce((sum, { start, end }) => sum + end - start, 0);
+
+function syncReview() {
+  const { original, sound } = review;
+  if (!original) return;
+
+  const settings = `${state.trimOn} ${state.trimCut} ${state.trimRoom}`;
+  if (sound && settings !== review.settings) {
+    review.settings = settings;
+    review.job?.abort();
+    review.job = null;
+    const found = findCuts(sound, { cut: state.trimCut, room: state.trimRoom / 1000 });
+    review.cuts = state.trimOn ? found : [];
+    review.parts = keptParts(review.cuts, sound.duration);
+    trimCount.textContent = !found.length ? 'None found' : `${found.length} found`;
+  }
+
+  const cutting = review.cuts.length > 0;
+  // Going back to settings that were just exported doesn't need a new export.
+  review.ready = !cutting ? original : review.exported?.settings === settings ? review.exported : null;
+
+  trimEl.hidden = !sound;
+  trimSliders.hidden = !state.trimOn;
+  const { ready, job } = review;
+  saveBtn.disabled = !!job;
+  if (!job) saveBtn.textContent = ready ? 'Save video' : 'Export';
+  shareBtn.hidden = !ready || !navigator.canShare?.({ files: [ready.file] });
+  originalBtn.hidden = !cutting;
+  savedTitle.textContent = ready ? 'Video ready' : 'Preview';
+  const before = cutting ? `, was ${formatTime(sound.duration)}` : '';
+  savedInfo.textContent = ready
+    ? `${formatTime(ready.duration)}${before}, ${ready.width} × ${ready.height}, ${formatSize(ready.file.size)}, ${describeFormat(ready.mimeType)}`
+    : `${formatTime(partsDuration(review.parts))}${before}`;
+  drawWave();
+}
+
+function formatSize(bytes) {
+  const megabytes = bytes / 1e6;
+  return `${megabytes < 10 ? megabytes.toFixed(1) : Math.round(megabytes)} MB`;
+}
+
+// The sound as bars, with what gets cut faded out, and a line where the preview is.
+function drawWave() {
+  if (!review.sound || savedEl.hidden) return;
+  const { levels, duration, noise, voice } = review.sound;
+  const ratio = devicePixelRatio || 1;
+  const width = trimWave.clientWidth;
+  const height = trimWave.clientHeight;
+  if (trimWave.width !== Math.round(width * ratio)) {
+    trimWave.width = Math.round(width * ratio);
+    trimWave.height = Math.round(height * ratio);
+  }
+  const ctx = trimWave.getContext('2d');
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  const bars = Math.floor(width / 3);
+  let cut = 0;
+  for (let i = 0; i < bars; i++) {
+    const from = Math.floor((i / bars) * levels.length);
+    const to = Math.max(from + 1, Math.floor(((i + 1) / bars) * levels.length));
+    let peak = -Infinity;
+    for (let j = from; j < to; j++) peak = Math.max(peak, levels[j]);
+    const size = clamp((peak - noise) / Math.max(10, voice - noise), 0, 1) * (height - 6) + 2;
+    const time = ((i + 0.5) / bars) * duration;
+    while (review.cuts[cut]?.[1] < time) cut++;
+    const gone = review.cuts[cut]?.[0] <= time;
+    ctx.fillStyle = gone ? 'rgb(244 240 232 / 0.2)' : '#f4f0e8';
+    ctx.fillRect(i * 3, (height - size) / 2, 2, size);
+  }
+  ctx.fillStyle = '#ff5a4d';
+  ctx.fillRect(clamp((previewVideo.currentTime / duration) * width - 1, 0, width - 2), 0, 2, height);
+}
+
+// The preview plays the recording itself and jumps over the cuts, so a slider shows its
+// effect at once. The exported file has no jumps: its parts are joined.
+function followPreview() {
+  review.raf = requestAnimationFrame(followPreview);
+  if (!previewVideo.seeking) {
+    const now = previewVideo.currentTime;
+    const cut = review.cuts.find(([start, end]) => now >= start - 0.01 && now < end - 0.03);
+    if (cut && cut[1] >= review.sound.duration) endPreview();
+    else if (cut) previewVideo.currentTime = cut[1];
+  }
+  drawWave();
+}
+
+function endPreview() {
+  previewVideo.pause();
+  previewVideo.currentTime = review.parts[0]?.start || 0;
+}
+
+function togglePreview() {
+  if (previewVideo.paused) previewVideo.play().catch(() => hud("This browser can't play the preview.", 3000));
+  else previewVideo.pause();
+}
+
+previewVideo.addEventListener('play', () => {
+  previewPlay.classList.add('playing');
+  previewPlay.setAttribute('aria-label', 'Pause');
+  cancelAnimationFrame(review.raf);
+  followPreview();
+});
+previewVideo.addEventListener('pause', () => {
+  previewPlay.classList.remove('playing');
+  previewPlay.setAttribute('aria-label', 'Play');
+  cancelAnimationFrame(review.raf);
+  drawWave();
+});
+previewVideo.addEventListener('ended', endPreview);
+previewVideo.addEventListener('seeked', drawWave);
+
+function scrubPreview(e) {
+  if (e.type === 'pointermove' && !trimWave.hasPointerCapture(e.pointerId)) return;
+  if (e.type === 'pointerdown') trimWave.setPointerCapture(e.pointerId);
+  const box = trimWave.getBoundingClientRect();
+  previewVideo.currentTime = clamp((e.clientX - box.left) / box.width, 0, 1) * review.sound.duration;
+}
+trimWave.addEventListener('pointerdown', scrubPreview);
+trimWave.addEventListener('pointermove', scrubPreview);
+addEventListener('resize', drawWave);
+
+async function exportCut() {
+  const { original, parts, settings } = review;
+  const job = new AbortController();
+  review.job = job;
+  previewVideo.pause();
+  saveBtn.textContent = 'Exporting 0%';
+  syncReview();
+  try {
+    const cut = await writeCut(original.file, parts, {
+      signal: job.signal,
+      onProgress: (done) => {
+        if (review.job === job) saveBtn.textContent = `Exporting ${Math.floor(done * 100)}%`;
+      },
+    });
+    if (!cut || review.job !== job) return;
+    const name = original.file.name.replace(/(\.\w+)$/, '-cut$1');
+    review.exported = {
+      ...original, settings, mimeType: cut.mimeType, duration: partsDuration(parts),
+      file: new File([cut.blob], name, { type: original.file.type }),
+    };
+  } catch (err) {
+    console.error(err);
+    if (review.job === job) hud("Couldn't cut the pauses. The original is safe to save.", 3500);
+  } finally {
+    if (review.job === job) {
+      review.job = null;
+      syncReview();
+    }
+  }
+}
+
+function saveVideo(file) {
+  const url = URL.createObjectURL(file);
+  const link = Object.assign(document.createElement('a'), { href: url, download: file.name });
   document.body.append(link);
   link.click();
   link.remove();
@@ -1278,15 +1479,21 @@ function saveVideo() {
 
 async function shareVideo() {
   try {
-    await navigator.share({ files: [rec.result], title: 'Key Light video' });
+    await navigator.share({ files: [review.ready.file], title: 'Key Light video' });
   } catch {
     // Share sheet dismissed.
   }
 }
 
 function discardVideo() {
-  rec.result = null;
+  review.job?.abort();
+  previewVideo.pause();
+  previewVideo.removeAttribute('src');
+  previewVideo.load();
+  if (review.url) URL.revokeObjectURL(review.url);
+  Object.assign(review, { original: null, ready: null, sound: null, cuts: [], parts: [], exported: null, job: null, url: '', settings: '', reading: false });
   savedEl.hidden = true;
+  trimEl.hidden = true;
 }
 
 /* ---------- Sharing ---------- */

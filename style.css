@@ -792,9 +792,97 @@ label.section-title {
 }
 
 .saved {
-  max-width: min(420px, calc(100% - 2 * var(--gutter)));
-  padding: 12px 14px;
+  z-index: 3; /* Over the panel: on phones they share the screen. */
+  width: min(380px, calc(100% - 2 * var(--gutter)));
+  max-height: calc(100% - 2 * var(--gutter) - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px;
   border-radius: 18px;
+  touch-action: manipulation;
+}
+
+/* The video about to be saved, playing without the pauses. */
+.preview {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: #000;
+  overflow: hidden;
+}
+
+.preview video {
+  display: block;
+  max-width: 100%;
+  height: min(42vh, 420px);
+}
+
+.saved .preview-play {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  background: none;
+}
+
+.preview-play svg {
+  width: 56px;
+  height: 56px;
+  padding: 14px;
+  border-radius: 50%;
+  background: var(--glass);
+  fill: var(--ink);
+}
+
+.preview-play.playing svg {
+  visibility: hidden;
+}
+
+.trim {
+  margin-bottom: 12px;
+}
+
+.trim-wave {
+  display: block;
+  width: 100%;
+  height: 44px;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.trim-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 8px;
+}
+
+.trim-head label {
+  font-weight: 600;
+}
+
+.trim-head span {
+  color: var(--ink-2);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.trim-sliders {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.trim-sliders .control {
+  margin: 0;
+}
+
+.trim-sliders label,
+.trim-sliders output {
+  font-size: 13px;
 }
 
 .saved p {
