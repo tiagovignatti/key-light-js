@@ -1479,7 +1479,7 @@ function saveVideo(file) {
 
 async function shareVideo() {
   try {
-    await navigator.share({ files: [review.ready.file], title: 'Key Light video' });
+    await navigator.share({ files: [review.ready.file] });
   } catch {
     // Share sheet dismissed.
   }
