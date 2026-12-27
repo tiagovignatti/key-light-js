@@ -1,7 +1,7 @@
 'use strict';
 
 // Bump when the list of files changes. Contents refresh on their own (network first).
-const CACHE = 'key-light-v5';
+const CACHE = 'key-light-v6';
 const ASSETS = [
   './',
   'index.html',

@@ -53,7 +53,7 @@ For the most light, turn the device's own brightness all the way up. A web page 
 | Camera on or off, in Studio | Camera switch | <kbd>M</kbd> |
 | Switch camera | Switch, next to Camera | <kbd>V</kbd> |
 | Next camera effect | Effect buttons | <kbd>E</kbd> |
-| Glasses, cap or mustache on or off, in Studio | Their buttons, also while recording | <kbd>G</kbd> <kbd>H</kbd> <kbd>T</kbd> |
+| Glasses (bold, round) and mustaches (full, waxed), in Studio | Their buttons, also while recording | <kbd>G</kbd> <kbd>H</kbd>, <kbd>T</kbd> <kbd>Y</kbd> |
 | DJ sync on or off, in Studio | DJ sync switch | <kbd>D</kbd> |
 | Next DJ pattern | Pattern buttons, behind the pattern's name | <kbd>P</kbd> |
 | Start or stop recording, in Studio | Record | <kbd>R</kbd> |
@@ -78,9 +78,9 @@ When there's more than one camera, Switch appears next to Camera. On phones it f
 
 ### Things to wear
 
-Put on glasses with amber lenses, a cap or a mustache, or any mix of them. They're 3D, follow your head as it turns, and show live in the bubble and in the recording. While recording, the buttons next to the time put them on and take them off.
+Put on glasses with amber lenses, a mustache, or both. There are two of each: bold or round tortoiseshell glasses, and a full or a waxed mustache. They're 3D, follow your head as it turns, and show live in the bubble and in the recording. While recording, the buttons next to the time put them on and take them off.
 
-The first time takes a moment, to download the face model and the libraries (about 7 MB). After that they also work offline. If they ever fail, the bubble goes back to the plain camera and the recording goes on.
+The first time takes a moment, to download the face model and the libraries (about 7 MB). After that they also work offline. If they ever fail, the bubble goes back to the plain camera and the recording goes on. While you review a recording they're put away, to leave the memory to the video.
 
 ### DJ sync
 
@@ -130,6 +130,10 @@ Export writes the shorter video, on your device. Then you can save or share it. 
 The preview jumps over each cut and can stutter there; the exported video doesn't.
 
 This needs WebCodecs for video and sound: Safari 26 or later, or a recent Chrome or Edge. Elsewhere the preview opens without it. It's also left out of recordings made with DJ sync on, since music has no pauses to find.
+
+### When something goes wrong
+
+If an export fails or stops, Key Light tries again with the camera off, and then without video hardware. If a recording doesn't play, it builds a new file around the same picture and sound. If that fails too, it says so and keeps the original. Copy details, or Copy a report under Recordings, copies what happened lately, with the browser's version and what's inside the file, to paste in a bug report. It holds no picture or sound, and goes nowhere by itself.
 
 ## Links
 

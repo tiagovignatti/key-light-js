@@ -22,51 +22,107 @@ const FADE = 0.005; // Fade on each side of a cut, so it doesn't click.
 
 /* ---------- Finding the pauses ---------- */
 
+// Media code in browsers can stop answering instead of failing. Runs `work`, which
+// calls alive() as it gets along, and gives up when it goes quiet for `ms`.
+async function watched(ms, work, outer) {
+  const inner = new AbortController();
+  outer?.addEventListener('abort', () => inner.abort());
+  let timer = 0;
+  try {
+    return await new Promise((resolve, reject) => {
+      const alive = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          reject(new Error(`No answer for ${ms / 1000} seconds`));
+          inner.abort();
+        }, ms);
+      };
+      alive();
+      work({ alive, signal: inner.signal }).then(resolve, reject);
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Reads the sound once and keeps its loudness, in dB, every LEVEL_STEP seconds. That's
 // all the sliders need, so moving them never touches the file again. Resolves to null
-// when the browser can't decode the file or there's no sound.
+// when there's no sound.
 async function readLevels(file) {
+  try {
+    return await watched(8000, (watch) => decodeLevels(file, watch));
+  } catch (err) {
+    // Another decoder, that takes the whole file at once.
+    note('Reading the sound failed, trying the other way', err);
+    return watched(20_000, () => decodeLevelsWhole(file));
+  }
+}
+
+async function decodeLevels(file, { alive, signal }) {
   const { Input, BlobSource, AudioSampleSink, MP4, WEBM } = await loadMediabunny();
   const input = new Input({ source: new BlobSource(file), formats: [MP4, WEBM] });
   try {
-    const [video, audio] = [await input.getPrimaryVideoTrack(), await input.getPrimaryAudioTrack()];
-    if (!video || !audio || !(await video.canDecode()) || !(await audio.canDecode())) return null;
+    const audio = await input.getPrimaryAudioTrack();
+    if (!audio) return null;
+    if (!(await audio.canDecode())) throw new Error(`Can't decode ${await audio.getCodecParameterString()}`);
 
-    const duration = await input.computeDuration();
-    const count = Math.ceil(duration / LEVEL_STEP);
-    const power = new Float32Array(count);
-    const heard = new Uint32Array(count);
+    const meter = levelMeter(await input.computeDuration());
     let plane = new Float32Array(0);
     for await (const sample of new AudioSampleSink(audio).samples()) {
+      if (signal.aborted) return null;
       const { numberOfFrames: frames, numberOfChannels: channels, sampleRate, timestamp } = sample;
       if (plane.length < frames) plane = new Float32Array(frames);
       for (let c = 0; c < channels; c++) {
         sample.copyTo(plane, { planeIndex: c, format: 'f32-planar' });
-        for (let i = 0; i < frames; i++) {
-          const slot = Math.floor((timestamp + i / sampleRate) / LEVEL_STEP);
-          if (slot < 0 || slot >= count) continue;
-          power[slot] += plane[i] * plane[i];
-          heard[slot]++;
-        }
+        meter.add(plane, frames, timestamp, sampleRate);
       }
       sample.close();
+      alive();
     }
-
-    const levels = new Float32Array(count).fill(SILENCE);
-    const known = [];
-    for (let i = 0; i < count; i++) {
-      if (!heard[i]) continue;
-      levels[i] = Math.max(SILENCE, 10 * Math.log10(power[i] / heard[i] + 1e-12));
-      known.push(levels[i]);
-    }
-    if (!known.length) return null;
-    known.sort((a, b) => a - b);
-    const at = (part) => known[Math.floor(part * (known.length - 1))];
-    // The room's own noise, and how loud the voice gets.
-    return { levels, duration, noise: at(0.1), voice: at(0.95) };
+    // Some decoders fail by handing over nothing at all.
+    const sound = meter.read();
+    if (!sound) throw new Error('The decoder returned no sound');
+    return sound;
   } finally {
     input.dispose();
   }
+}
+
+async function decodeLevelsWhole(file) {
+  const sound = await new OfflineAudioContext(1, 1, 48000).decodeAudioData(await file.arrayBuffer());
+  const meter = levelMeter(sound.duration);
+  for (let c = 0; c < sound.numberOfChannels; c++) meter.add(sound.getChannelData(c), sound.length, 0, sound.sampleRate);
+  return meter.read();
+}
+
+function levelMeter(duration) {
+  const count = Math.ceil(duration / LEVEL_STEP);
+  const power = new Float32Array(count);
+  const heard = new Uint32Array(count);
+  return {
+    add(plane, frames, timestamp, sampleRate) {
+      for (let i = 0; i < frames; i++) {
+        const slot = Math.floor((timestamp + i / sampleRate) / LEVEL_STEP);
+        if (slot < 0 || slot >= count) continue;
+        power[slot] += plane[i] * plane[i];
+        heard[slot]++;
+      }
+    },
+    read() {
+      const levels = new Float32Array(count).fill(SILENCE);
+      const known = [];
+      for (let i = 0; i < count; i++) {
+        if (!heard[i]) continue;
+        levels[i] = Math.max(SILENCE, 10 * Math.log10(power[i] / heard[i] + 1e-12));
+        known.push(levels[i]);
+      }
+      if (!known.length) return null;
+      known.sort((a, b) => a - b);
+      const at = (part) => known[Math.floor(part * (known.length - 1))];
+      // The room's own noise, and how loud the voice gets.
+      return { levels, duration, noise: at(0.1), voice: at(0.95) };
+    },
+  };
 }
 
 // The stretches to take out, as [start, end] in seconds. `cut` goes from 0 to 100: more
@@ -119,7 +175,7 @@ function keptParts(cuts, duration) {
 // Encodes the kept parts into a new file. Both tracks are read once from start to end,
 // since a decoder that jumps around has to start over at every cut. Resolves to
 // { blob, mimeType }, or null when `signal` is aborted.
-async function writeCut(file, parts, { signal, onProgress }) {
+async function writeCut(file, parts, { signal, onProgress, onStep, hardwareAcceleration = 'no-preference' }) {
   const {
     Input, BlobSource, MP4, WEBM, Output, BufferTarget, Mp4OutputFormat, WebMOutputFormat, Quality,
     VideoSampleSink, AudioSampleSink, VideoSampleSource, AudioSampleSource, AudioSample,
@@ -152,7 +208,7 @@ async function writeCut(file, parts, { signal, onProgress }) {
       format: mp4 ? new Mp4OutputFormat({ fastStart: 'in-memory' }) : new WebMOutputFormat(),
       target: new BufferTarget(),
     });
-    const videoOut = new VideoSampleSource({ codec: videoCodec, quality: videoQuality });
+    const videoOut = new VideoSampleSource({ codec: videoCodec, quality: videoQuality, hardwareAcceleration });
     const audioOut = new AudioSampleSource({ codec: audioCodec, quality: audioQuality });
     output.addVideoTrack(videoOut);
     output.addAudioTrack(audioOut);
@@ -170,6 +226,7 @@ async function writeCut(file, parts, { signal, onProgress }) {
     const fade = Math.round(FADE * rate);
     const sourceEnd = spans[spans.length - 1].to;
     let written = 0;
+    let pictured = 0;
     const writeSound = async (planes, frames) => {
       const data = new Float32Array(frames * channels);
       planes?.forEach((plane, c) => data.set(plane, c * frames));
@@ -229,18 +286,20 @@ async function writeCut(file, parts, { signal, onProgress }) {
         frame.setTimestamp(part.at + from - part.start);
         frame.setDuration(to - from);
         await videoOut.add(frame);
+        pictured++;
         frame.close();
         onProgress?.(Math.min(1, (part.at + to - part.start) / total));
       }
     };
 
     // Feed both encoders side by side, so neither track piles up in memory.
-    const pictures = new VideoSampleSink(video).samples();
+    const pictures = new VideoSampleSink(video, { hardwareAcceleration }).samples();
     const sounds = new AudioSampleSink(audio).samples();
     let picture = await pictures.next();
     let sound = await sounds.next();
     try {
       while (!picture.done || !sound.done) {
+        onStep?.();
         if (signal?.aborted) {
           await output.cancel();
           return null;
@@ -258,9 +317,12 @@ async function writeCut(file, parts, { signal, onProgress }) {
     } finally {
       picture.value?.close();
       sound.value?.close();
-      await Promise.all([pictures.return(), sounds.return()]);
+      // Not awaited: a decoder that stopped answering would hold everything up.
+      pictures.return().catch(() => {});
+      sounds.return().catch(() => {});
     }
 
+    if (!pictured || !written) throw new Error(`The decoder returned ${pictured} pictures and ${(written / rate).toFixed(1)} s of sound`);
     const mimeType = await output.getMimeType();
     await output.finalize();
     return { blob: new Blob([output.target.buffer], { type: file.type }), mimeType };
@@ -268,6 +330,46 @@ async function writeCut(file, parts, { signal, onProgress }) {
     if (output && output.state !== 'finalized' && output.state !== 'canceled') await output.cancel().catch(() => {});
     if (signal?.aborted) return null;
     throw err;
+  } finally {
+    input.dispose();
+  }
+}
+
+/* ---------- Files that don't play ---------- */
+
+// Writes the same picture and sound, untouched, into a new file with a proper index.
+// Mediabunny reads recordings that a browser's own player gives up on.
+async function rebuild(file) {
+  const {
+    Input, BlobSource, MP4, WEBM, Output, BufferTarget, Mp4OutputFormat, WebMOutputFormat, Conversion,
+  } = await loadMediabunny();
+  const input = new Input({ source: new BlobSource(file), formats: [MP4, WEBM] });
+  try {
+    const mp4 = file.type === 'video/mp4';
+    const output = new Output({
+      format: mp4 ? new Mp4OutputFormat({ fastStart: 'in-memory' }) : new WebMOutputFormat(), target: new BufferTarget(),
+    });
+    const conversion = await Conversion.init({ input, output, showWarnings: false });
+    if (!conversion.isValid) throw new Error('Nothing in the file can be read');
+    await conversion.execute();
+    return new File([output.target.buffer], file.name, { type: file.type });
+  } finally {
+    input.dispose();
+  }
+}
+
+// What's inside a file, for the report.
+async function inspect(file) {
+  const { Input, BlobSource, MP4, WEBM } = await loadMediabunny();
+  const input = new Input({ source: new BlobSource(file), formats: [MP4, WEBM] });
+  try {
+    const lines = [];
+    for (const track of await input.getTracks()) {
+      const { packetCount, averagePacketRate } = await track.computePacketStats();
+      lines.push(`${track.type} ${await track.getCodecParameterString()}, ${packetCount} packets at ${averagePacketRate.toFixed(1)}/s, `
+        + `${(await track.getFirstTimestamp()).toFixed(2)} to ${(await track.computeDuration()).toFixed(2)} s, decodable: ${await track.canDecode()}`);
+    }
+    return lines.join('\n') || 'no tracks';
   } finally {
     input.dispose();
   }

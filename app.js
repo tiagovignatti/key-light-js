@@ -12,7 +12,9 @@ const DEFAULTS = {
   trimOn: true, trimCut: 50, trimRoom: 150, wear: [], wore: false,
 };
 // What can be worn in the bubble; gear.js draws them.
-const WEAR = ['glasses', 'cap', 'mustache'];
+const WEAR = ['glasses', 'round', 'mustache', 'waxed'];
+// Only one of each kind fits on a face.
+const WEAR_KIND = { glasses: 'eyes', round: 'eyes', mustache: 'lip', waxed: 'lip' };
 // Recording shapes as width / height; 0 means the window's own shape.
 const CROPS = { '9:16': 9 / 16, '4:5': 4 / 5, '1:1': 1, '16:9': 16 / 9, screen: 0 };
 // Size of one nudge step (fine adjustment); a coarse step is five of these.
@@ -28,6 +30,29 @@ const toNumber = (value, fallback) => {
   const n = parseFloat(value);
   return Number.isFinite(n) ? n : fallback;
 };
+
+// What happened lately, for the report behind Copy details. It stays on the device
+// unless someone pastes it somewhere.
+// It's kept across visits, since a crash is when it matters most.
+const JOURNAL_KEY = 'key-light-journal';
+let journal = [];
+try {
+  journal = JSON.parse(localStorage.getItem(JOURNAL_KEY)) || [];
+} catch {
+  // Storage blocked: only this visit, then.
+}
+function note(what, detail = '') {
+  const text = detail instanceof Error ? `${detail.name}: ${detail.message}` : detail;
+  if (detail instanceof Error) console.error(what, detail);
+  journal.push(`${new Date().toISOString().slice(11, 23)} ${what}${text ? `: ${text}` : ''}`);
+  journal = journal.slice(-80);
+  try {
+    localStorage.setItem(JOURNAL_KEY, JSON.stringify(journal));
+  } catch {
+    // Only this visit, then.
+  }
+}
+note('Opened', new Date().toDateString());
 
 /* ---------- Color ---------- */
 
@@ -272,6 +297,8 @@ const trimBtn = $('#trim-btn');
 const trimCount = $('#trim-count');
 const trimSliders = $('#trim-sliders');
 const originalBtn = $('#original-btn');
+const troubleEl = $('#trouble');
+const troubleText = $('#trouble-text');
 const saveBtn = $('#save-btn');
 const shareBtn = $('#share-btn');
 const closeBtn = $('#close-btn');
@@ -653,6 +680,8 @@ trimBtn.addEventListener('click', () => setState({ trimOn: !state.trimOn }));
 previewPlay.addEventListener('click', togglePreview);
 shareBtn.addEventListener('click', shareVideo);
 closeBtn.addEventListener('click', closeReview);
+$('#trouble-copy').addEventListener('click', copyReport);
+$('#report-btn').addEventListener('click', copyReport);
 deleteBtn.addEventListener('click', deleteReviewed);
 
 djBtn.addEventListener('click', () => setDj(!dj.on));
@@ -782,7 +811,7 @@ async function setMirror(on) {
           fxRaf = requestAnimationFrame(effectFrame);
         }
         listCameras();
-        if (state.wore) readyGear();
+        if (state.wore && !review.original) readyGear();
       }
     } catch (err) {
       const message = {
@@ -924,6 +953,7 @@ function loadGear() {
 }
 
 function dropGear() {
+  gear.close?.();
   gear = {};
   // A canvas keeps its broken context for good, so the next try gets a new one.
   const fresh = Object.assign(document.createElement('canvas'), { id: 'gear-canvas', hidden: true });
@@ -931,10 +961,20 @@ function dropGear() {
   gearCanvas = fresh;
 }
 
+// iPhones stop graphics and video together when a page uses too much memory for them, and
+// reading a video back takes a lot. So while one is reviewed, what's worn is put away.
+function restGear() {
+  if (!gear.draw && !gearLoading) return;
+  gearLoading?.then(() => { if (review.original) dropGear(); }, () => {});
+  if (gear.draw) dropGear();
+}
+
 function dress(now) {
   if (mirrorVideo.requestVideoFrameCallback) newFrame = false;
   try {
-    if (!gear.draw(mirrorCanvas, state.wear, mirrored, now)) throw new Error('The graphics context was lost');
+    // The bubble is never larger than this in the video, and small canvases save memory.
+    const size = state.recQuality === 2160 ? 1440 : 900;
+    if (!gear.draw(mirrorCanvas, state.wear, mirrored, now, size)) throw new Error('The graphics context was lost');
     gearCanvas.hidden = false;
   } catch (err) {
     console.error(err);
@@ -968,9 +1008,9 @@ function wearKey(name) {
 
 async function toggleWear(name) {
   const on = !state.wear.includes(name);
-  setState({ wear: on ? [...state.wear, name] : state.wear.filter((other) => other !== name), wore: true });
+  setState({ wear: on ? [...state.wear.filter((other) => WEAR_KIND[other] !== WEAR_KIND[name]), name] : state.wear.filter((other) => other !== name), wore: true });
   if (on) hud($(`.chip[data-wear="${name}"]`).textContent);
-  if (!on || gear.draw || !stream) return;
+  if (!on || gear.draw || !stream || review.original) return;
   const slow = setTimeout(() => hud('Getting it ready…', 20000), 400);
   await readyGear();
   clearTimeout(slow);
@@ -1303,6 +1343,13 @@ async function startRecording() {
     return;
   }
   rec.pending = true;
+  await closeReview();
+  // What's worn was put away for the review. Bring it back before, not while, recording.
+  if (stream && state.wear.length && !gear.draw) {
+    hud('Getting it ready…', 20000);
+    await readyGear();
+    hud('Ready');
+  }
 
   let audio = null;
   if (state.recSound) {
@@ -1338,8 +1385,9 @@ async function startRecording() {
       videoBitsPerSecond,
       audioBitsPerSecond: 192000,
       // Chrome only hands over an MP4 up to its last key frame, which can be many
-      // seconds back. One each second keeps the copy on disk that close behind.
-      videoKeyFrameIntervalDuration: 1000,
+      // seconds back. One each second keeps the copy on disk that close behind. Safari
+      // does that by itself, and up to 27.2 its recorder has trouble with key frames.
+      ...(/Chrom(e|ium)\//.test(navigator.userAgent) && { videoKeyFrameIntervalDuration: 1000 }),
     });
     recorder.addEventListener('dataavailable', (e) => {
       if (!e.data.size) return;
@@ -1348,12 +1396,15 @@ async function startRecording() {
       chunks.push(e.data);
       saver.write(e.data, take.seconds);
     });
+    recorder.addEventListener('error', (e) => note('The recorder failed', e.error || new Error('unknown')));
     recorder.addEventListener('stop', () => {
+      note('Stopped', `${chunks.length} pieces, ${take.seconds.toFixed(1)} s`);
       if (rec.recorder === recorder) stopRecording(); // It stopped on its own.
       finishRecording(take, chunks, saver);
     });
     recorder.start(1000);
     take = newTake(recorder.mimeType || mimeType, width, height);
+    note('Recording', `${take.mimeType}, ${width} × ${height}, wearing ${state.wear.join(' and ') || 'nothing'}`);
   } catch (err) {
     console.error(err);
     output.getTracks().forEach((track) => track.stop());
@@ -1380,7 +1431,6 @@ async function startRecording() {
     raf: requestAnimationFrame(recordFrame),
     timer: setInterval(updateRecTime, 250),
   });
-  closeReview();
   updateRecTime();
   recWear.hidden = !stream || !renderEffect;
   recBar.hidden = false;
@@ -1506,30 +1556,112 @@ async function recoverTakes() {
 // `original` is the recording as it was, so the pauses can be cut again with other
 // settings, and `take` its entry on the device. `ready` is what Save and Share act on: the original, the
 // exported cut, or null while the current settings haven't been exported.
-const review = { take: null, original: null, ready: null, sound: null, cuts: [], parts: [], exported: null, job: null, url: '', settings: '', reading: false, raf: 0 };
+const review = { take: null, original: null, ready: null, sound: null, cuts: [], parts: [], exported: null, job: null, url: '', settings: '', reading: false, watch: 0, raf: 0 };
 
 function openReview(take, file) {
   const { mimeType, width, height, seconds, voice } = take;
   const original = { file, mimeType, width, height, duration: seconds };
-  Object.assign(review, { take, original, url: URL.createObjectURL(file) });
-  // iPhones show nothing until a video is moved off its first instant.
-  previewVideo.src = `${review.url}#t=0.001`;
+  Object.assign(review, { take, original });
+  note('Review', `${file.name}, ${file.type}, ${file.size} bytes, ${seconds.toFixed(1)} s`);
+  restGear();
   hidePanel();
+  showPreview(file);
   savedEl.hidden = false;
   savedEl.scrollTop = 0;
   syncReview();
 
   if (!voice || !canTrim()) return;
   review.reading = true;
-  readLevels(original.file).then((sound) => {
-    if (review.original !== original || !sound) return;
-    review.sound = sound;
+  readSound(take, file).then((sound) => {
+    if (review.original !== original) return;
+    if (sound) review.sound = sound;
+    else note('No sound in the recording');
     syncReview();
   }).catch((err) => {
-    console.error(err); // The recording can still be saved as it is.
+    note('Reading the sound failed', err);
+    if (review.original === original) showTrouble("Couldn't look for pauses in this recording. You can still save it as it is.");
   }).finally(() => {
     if (review.original === original) review.reading = false;
   });
+}
+
+// From memory first; if that fails, from the copy on disk.
+async function readSound(take, file) {
+  try {
+    return await readLevels(file);
+  } catch (err) {
+    if (!take.stored) throw err;
+    note('Trying the copy on disk', err);
+    return readLevels(await takes.file(take));
+  }
+}
+
+function showPreview(file) {
+  if (review.url) URL.revokeObjectURL(review.url);
+  review.url = URL.createObjectURL(file);
+  // iPhones show nothing until a video is moved off its first instant.
+  previewVideo.src = `${review.url}#t=0.001`;
+  clearTimeout(review.watch);
+  review.watch = setTimeout(() => {
+    if (previewVideo.readyState < 2) previewFailed(new Error('The player never got a picture'));
+  }, 8000);
+}
+
+// The player gave up on the file. Its picture and sound are often fine and only the
+// packaging isn't, so build a new file around them once.
+async function previewFailed(err) {
+  const { original } = review;
+  if (!original) return;
+  clearTimeout(review.watch);
+  note('The preview failed', err);
+  try {
+    if (original.rebuilt) throw err;
+    original.rebuilt = true;
+    const file = await watched(30_000, () => rebuild(original.file));
+    if (review.original !== original) return;
+    note('Rebuilt the file', `${file.size} bytes`);
+    original.file = file;
+    showPreview(file);
+    syncReview();
+  } catch (again) {
+    note('Rebuilding failed', again);
+    if (review.original === original) showTrouble("This recording doesn't play here. Don't delete it: save the original and copy the details.");
+  }
+}
+
+previewVideo.addEventListener('error', () => {
+  const { error } = previewVideo;
+  if (review.original && error) previewFailed(new Error(`code ${error.code} ${error.message}`));
+});
+previewVideo.addEventListener('loadeddata', () => {
+  clearTimeout(review.watch);
+  if (review.original) note('The preview shows', `${previewVideo.videoWidth} × ${previewVideo.videoHeight}, ${previewVideo.duration} s`);
+});
+
+function showTrouble(text) {
+  troubleText.textContent = text;
+  troubleEl.hidden = false;
+}
+
+async function copyReport() {
+  const report = makeReport();
+  try {
+    // Safari wants the write to start with the tap, so it gets a promise of the text.
+    await navigator.clipboard.write([new ClipboardItem({ 'text/plain': report.then((text) => new Blob([text], { type: 'text/plain' })) })]);
+    hud('Copied. Paste it where you report the problem.', 3000);
+  } catch {
+    await navigator.share?.({ text: await report }).catch(() => {});
+  }
+}
+
+async function makeReport() {
+  const { take, original } = review;
+  const lines = [navigator.userAgent, `standalone: ${standalone}, screen: ${innerWidth} × ${innerHeight} @${devicePixelRatio}`];
+  if (original) {
+    lines.push(JSON.stringify({ ...take, name: undefined }));
+    lines.push(await watched(5000, () => inspect(original.file)).catch((err) => `inspect: ${err.message}`));
+  }
+  return [...lines, ...journal].join('\n');
 }
 
 const partsDuration = (parts) => parts.reduce((sum, { start, end }) => sum + end - start, 0);
@@ -1655,35 +1787,59 @@ trimWave.addEventListener('pointerdown', scrubPreview);
 trimWave.addEventListener('pointermove', scrubPreview);
 addEventListener('resize', drawWave);
 
+let cameraPaused = false; // Until the review closes.
+
+// Each try asks less of the device than the one before.
+const EXPORT_TRIES = [
+  { name: 'as usual' },
+  { name: 'with the camera off', cameraOff: true },
+  { name: 'without video hardware', cameraOff: true, hardwareAcceleration: 'prefer-software' },
+];
+
 async function exportCut() {
   const { original, parts, settings } = review;
   const job = new AbortController();
   review.job = job;
   previewVideo.pause();
+  troubleEl.hidden = true;
   saveBtn.textContent = 'Exporting 0%';
   syncReview();
-  try {
-    const cut = await writeCut(original.file, parts, {
-      signal: job.signal,
-      onProgress: (done) => {
-        if (review.job === job) saveBtn.textContent = `Exporting ${Math.floor(done * 100)}%`;
-      },
-    });
-    if (!cut || review.job !== job) return;
+  const current = () => review.job === job;
+  let cut = null;
+  for (const { name, cameraOff, hardwareAcceleration } of EXPORT_TRIES) {
+    try {
+      if (cameraOff && stream) {
+        cameraPaused = true;
+        await setMirror(false);
+      }
+      note('Exporting', name);
+      cut = await watched(12_000, ({ alive, signal }) => writeCut(original.file, parts, {
+        signal, hardwareAcceleration,
+        onStep: alive,
+        onProgress: (done) => {
+          if (current()) saveBtn.textContent = `Exporting ${Math.floor(done * 100)}%`;
+        },
+      }), job.signal);
+      if (cut && !cut.blob.size) throw new Error('The exported file is empty');
+      break;
+    } catch (err) {
+      note('The export failed', err);
+      if (!current()) return;
+    }
+  }
+  if (!current()) return;
+  review.job = null;
+  if (cut) {
+    note('Exported', `${cut.blob.size} bytes, ${cut.mimeType}`);
     const name = original.file.name.replace(/(\.\w+)$/, '-cut$1');
     review.exported = {
       ...original, settings, mimeType: cut.mimeType, duration: partsDuration(parts),
       file: new File([cut.blob], name, { type: original.file.type }),
     };
-  } catch (err) {
-    console.error(err);
-    if (review.job === job) hud("Couldn't cut the pauses. The original is safe to save.", 3500);
-  } finally {
-    if (review.job === job) {
-      review.job = null;
-      syncReview();
-    }
+  } else {
+    showTrouble("Couldn't cut the pauses. The original is safe: save it, and copy the details to report this.");
   }
+  syncReview();
 }
 
 function saveVideo(file) {
@@ -1704,6 +1860,8 @@ async function shareVideo() {
 }
 
 function closeReview() {
+  const open = !!review.original;
+  clearTimeout(review.watch);
   review.job?.abort();
   previewVideo.pause();
   previewVideo.removeAttribute('src');
@@ -1714,7 +1872,14 @@ function closeReview() {
   });
   savedEl.hidden = true;
   trimEl.hidden = true;
+  troubleEl.hidden = true;
   disarmDelete();
+  if (cameraPaused) {
+    cameraPaused = false;
+    return setMirror(true); // Which gets what's worn ready, too.
+  }
+  if (open && stream && state.wear.length && !rec.pending) readyGear();
+  return null;
 }
 
 // Deleting is for good, so it takes a second tap.
@@ -1799,8 +1964,9 @@ addEventListener('keydown', (e) => {
       p: nextPattern,
       e: nextEffect,
       g: () => wearKey('glasses'),
-      h: () => wearKey('cap'),
+      h: () => wearKey('round'),
       t: () => wearKey('mustache'),
+      y: () => wearKey('waxed'),
       r: () => {
         if (state.mode !== 'studio') hud('Recording is in Studio: press M.', 2500);
         else if (rec.recorder) stopRecording();

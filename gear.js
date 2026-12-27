@@ -1,5 +1,4 @@
-// Things to wear in the bubble: glasses, a cap and a mustache, in 3D, that follow the
-// head. MediaPipe finds the face in each camera frame and three.js draws over it, all
+// Things to wear in the bubble: glasses and mustaches, in 3D, that follow the head. MediaPipe finds the face in each camera frame and three.js draws over it, all
 // on the device. app.js loads this file the first time something is put on.
 import * as THREE from './vendor/three/three.module.min.js';
 import { FaceLandmarker } from './vendor/mediapipe/vision_bundle.mjs';
@@ -13,7 +12,7 @@ const FOV = 63;
 const TRACK_SIZE = 512; // Short side, in pixels, of the frame the tracker sees.
 const LOST_MS = 400; // Keep things on for this long when the face is missed.
 
-const { DoubleSide, FrontSide, CustomBlending, DstColorFactor, ZeroFactor, AddEquation } = THREE;
+const { DoubleSide, CustomBlending, DstColorFactor, ZeroFactor, AddEquation } = THREE;
 // Darkens or tints what's behind, like a filter.
 const MULTIPLY = {
   blending: CustomBlending, blendEquation: AddEquation, blendSrc: DstColorFactor, blendDst: ZeroFactor,
@@ -31,19 +30,31 @@ function dice(seed) {
 
 /* ---------- Glasses ---------- */
 
-const LENS = { x: 3.3, y: 2.35, w: 2.42, h: 1.95 };
+// Half of the front, in centimeters: where the lens sits, its half width and height, how
+// thick the rim is, and how its outline differs from an ellipse.
+const BOLD = {
+  x: 3.3, y: 2.35, w: 2.42, h: 1.95, rim: 0.27, square: 2.9, taper: 0.05,
+  hinge: 3.3, bar: [0.3, 0.12], bridge: [[0.85, 2.85], [0, 3.2]], bridgeSize: 0.19,
+  tint: [[1, 0.7, 0.3], [0.94, 0.45, 0.08]], opacity: 0.32,
+};
+// A round frame in tortoiseshell with a high keyhole bridge and thin gold temples.
+const ROUND = {
+  x: 3.2, y: 2.3, w: 2.2, h: 2.1, rim: 0.2, square: 2.15, taper: 0.07,
+  hinge: 3.35, bar: [0.13, 0.08], bridge: [[1.02, 3.0], [0.62, 3.42], [0, 3.6]], bridgeSize: 0.17, gold: true, shell: true,
+  tint: [[1, 0.78, 0.42], [0.96, 0.54, 0.14]], opacity: 0.24,
+};
 // The front curves back toward the temples.
 const wrap = (x) => 5.75 - 0.025 * x * x;
 
-function lensOutline(grow) {
+function lensOutline({ w, h, square, taper }, grow) {
   const points = [];
   for (let i = 0; i < 72; i++) {
     const a = (i / 72) * 2 * Math.PI;
     const [c, s] = [Math.cos(a), Math.sin(a)];
-    // A rounded square, a little wider at the top.
-    const round = (v) => Math.sign(v) * Math.abs(v) ** (2 / 2.9);
-    const x = round(c) * (LENS.w + grow) * (1 + 0.05 * s);
-    const y = round(s) * (LENS.h + grow * (s > 0 ? 1.25 : 0.9));
+    // Between an ellipse (2) and a square, a little wider at the top.
+    const round = (v) => Math.sign(v) * Math.abs(v) ** (2 / square);
+    const x = round(c) * (w + grow) * (1 + taper * s);
+    const y = round(s) * (h + grow * (s > 0 ? 1.25 : 0.9));
     points.push(new THREE.Vector2(x, y));
   }
   return points;
@@ -72,32 +83,64 @@ function bend(geometry, offsetX, offsetY, side = 1) {
   return geometry;
 }
 
-function makeGlasses() {
+// Amber and dark brown blotches that run into each other.
+function tortoiseshell() {
+  const canvas = Object.assign(document.createElement('canvas'), { width: 256, height: 256 });
+  const ctx = canvas.getContext('2d');
+  const random = dice(19);
+  ctx.fillStyle = '#7a3d12';
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.filter = 'blur(3px)'; // Safari before 18 draws them with hard edges, which is fine too.
+  for (let i = 0; i < 230; i++) {
+    const [x, y, size] = [random() * 256, random() * 256, 7 + random() * 20];
+    ctx.fillStyle = ['#1c0b04', '#260f05', '#3a1807', '#b5651d', '#d08a35'][Math.floor(random() * 5)];
+    ctx.globalAlpha = 0.45 + 0.4 * random();
+    // Again on the other side of each edge, so the pattern repeats without a seam.
+    for (const dx of [-256, 0, 256]) {
+      for (const dy of [-256, 0, 256]) {
+        ctx.beginPath();
+        ctx.ellipse(x + dx, y + dy, size, size * 0.45, i, 0, 7);
+        ctx.fill();
+      }
+    }
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(0.3, 0.3); // The shape's coordinates are in centimeters.
+  return texture;
+}
+
+function makeGlasses(style) {
+  const { x: lensX, y: lensY, hinge } = style;
   const group = new THREE.Group();
   const acetate = new THREE.MeshPhysicalMaterial({
-    color: 0x1c100b, roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.12,
+    color: style.shell ? 0xffffff : 0x1c100b, map: style.shell ? tortoiseshell() : null,
+    roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.12,
   });
+  const gold = new THREE.MeshStandardMaterial({ color: 0xc99a4b, metalness: 1, roughness: 0.28 });
 
-  const rim = new THREE.Shape(lensOutline(0.27));
-  rim.holes.push(new THREE.Path(lensOutline(0).reverse()));
+  const rim = new THREE.Shape(lensOutline(style, style.rim));
+  rim.holes.push(new THREE.Path(lensOutline(style, 0).reverse()));
   const extrude = { depth: 0.26, bevelEnabled: true, bevelThickness: 0.09, bevelSize: 0.06, bevelSegments: 3, curveSegments: 12 };
   // Amber, deeper at the top. Blue goes away and the eyes lose their detail.
+  const vec3 = (color) => `vec3(${color.map((v) => v.toFixed(2)).join(', ')})`;
   const tint = new THREE.ShaderMaterial({
     ...MULTIPLY, side: DoubleSide,
     vertexShader: `varying float v_y;
-      void main() { v_y = (position.y - ${LENS.y.toFixed(2)}) / ${LENS.h.toFixed(2)}; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      void main() { v_y = (position.y - ${lensY.toFixed(2)}) / ${style.h.toFixed(2)}; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: `varying float v_y;
-      void main() { gl_FragColor = vec4(mix(vec3(1.0, 0.7, 0.3), vec3(0.94, 0.45, 0.08), smoothstep(-0.9, 0.9, v_y)), 1.0); }`,
+      void main() { gl_FragColor = vec4(mix(${vec3(style.tint[0])}, ${vec3(style.tint[1])}, smoothstep(-0.9, 0.9, v_y)), 1.0); }`,
   });
   const gloss = new THREE.MeshPhysicalMaterial({
-    color: 0xe88a1c, transparent: true, opacity: 0.32, roughness: 0.05, metalness: 0, specularIntensity: 1,
+    color: 0xe88a1c, transparent: true, opacity: style.opacity, roughness: 0.05, metalness: 0, specularIntensity: 1,
     ior: 1.9, envMapIntensity: 1.1, depthWrite: false, side: DoubleSide,
   });
 
   for (const side of [1, -1]) {
-    group.add(new THREE.Mesh(bend(new THREE.ExtrudeGeometry(rim, extrude), LENS.x, LENS.y, side), acetate));
+    group.add(new THREE.Mesh(bend(new THREE.ExtrudeGeometry(rim, extrude), lensX, lensY, side), acetate));
     // Rings instead of one flat fan, so the lens can bulge a little.
-    const outline = lensOutline(0.06);
+    const outline = lensOutline(style, 0.06);
     const [positions, index] = [[0, 0, 0.3], []];
     const rings = 6;
     for (let r = 1; r <= rings; r++) {
@@ -115,200 +158,59 @@ function makeGlasses() {
     const lens = new THREE.BufferGeometry();
     lens.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     lens.setIndex(index);
-    bend(lens, LENS.x, LENS.y, side);
+    bend(lens, lensX, lensY, side);
     const [filter, shine] = [new THREE.Mesh(lens, tint), new THREE.Mesh(lens, gloss)];
     filter.renderOrder = 10;
     shine.renderOrder = 11;
     group.add(filter, shine);
 
     // The temple runs from the corner of the frame to behind the ear.
+    const corner = lensX + style.w + 0.05;
     const path = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(side * 5.75, 3.3, wrap(5.75) + 0.12), new THREE.Vector3(side * 6.9, 3.35, 4),
+      new THREE.Vector3(side * corner, hinge, wrap(corner) + 0.12), new THREE.Vector3(side * 6.9, hinge + 0.05, 4),
       new THREE.Vector3(side * 7.7, 3.3, 1.2), new THREE.Vector3(side * 8, 3.2, -2.2), new THREE.Vector3(side * 7.9, 2.4, -3.6),
     ]);
     const bar = new THREE.Shape();
-    bar.absellipse(0, 0, 0.3, 0.12, 0, 2 * Math.PI);
-    group.add(new THREE.Mesh(new THREE.ExtrudeGeometry(bar, { steps: 28, extrudePath: path, bevelEnabled: false }), acetate));
+    bar.absellipse(0, 0, ...style.bar, 0, 2 * Math.PI);
+    group.add(new THREE.Mesh(new THREE.ExtrudeGeometry(bar, { steps: 28, extrudePath: path, bevelEnabled: false }), style.gold ? gold : acetate));
+
+    if (style.gold) {
+      // The end piece that holds the hinge, with its pin.
+      const end = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 0.4, 6, 12), acetate);
+      end.rotation.z = side * 1.35;
+      end.position.set(side * (corner + 0.02), hinge, wrap(corner) + 0.13);
+      const pin = new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 8), gold);
+      pin.position.set(side * (corner - 0.02), hinge, wrap(corner) + 0.31);
+      group.add(end, pin);
+    }
   }
 
+  const half = style.bridge.map(([x, y]) => new THREE.Vector3(x, y, wrap(x) + 0.13 + 0.07 * (1 - x)));
   const bridge = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.85, 2.85, wrap(0.8) + 0.13), new THREE.Vector3(0, 3.2, wrap(0) + 0.2), new THREE.Vector3(0.85, 2.85, wrap(0.8) + 0.13),
+    ...half.slice(0, -1).map((v) => v.clone().setX(-v.x)), half[half.length - 1], ...half.slice(0, -1).reverse(),
   ]);
-  group.add(new THREE.Mesh(new THREE.TubeGeometry(bridge, 16, 0.19, 12), acetate));
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(bridge, 24, style.bridgeSize, 12), acetate));
   return group;
 }
 
-/* ---------- Cap ---------- */
+/* ---------- Mustaches ---------- */
 
-const CROWN = { y: 6.3, z: -2.3, side: 9.1, front: 8.2, back: 9.8, height: 8.6 };
-const BRIM_ANGLE = 1.16; // Radians to each side of the front.
+// The skin above the lip curves back toward the cheeks.
+const skin = (x, y) => 5.98 - 0.24 * x * x - 0.06 * (y + 2.6) ** 2;
 
-// The crown's lower edge at an angle from the front; it dips toward the back.
-function crownPoint(angle, up) {
-  const [s, c] = [Math.sin(angle), Math.cos(angle)];
-  // Upright near the edge, round on top.
-  const t = up * Math.PI / 2;
-  const r = Math.cos(t) ** 0.72;
-  const h = Math.sin(t) ** 1.12;
-  const depth = c > 0 ? CROWN.front : CROWN.back;
-  return [
-    s * CROWN.side * r,
-    CROWN.y + h * CROWN.height - (1 - up) * 0.95 * (1 - c),
-    CROWN.z + c * depth * r + (c > 0 ? 0.35 * Math.sin(Math.PI * up) * c : 0),
-  ];
-}
-
-function twill(draw) {
-  const canvas = Object.assign(document.createElement('canvas'), { width: 1024, height: 512 });
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, 1024, 512);
-  const random = dice(7);
-  const image = ctx.getImageData(0, 0, 1024, 512);
-  for (let y = 0; y < 512; y++) {
-    for (let x = 0; x < 1024; x++) {
-      const v = 218 + ((x + y) % 4 < 2 ? 18 : -8) + random() * 18;
-      const i = (y * 1024 + x) * 4;
-      image.data[i] = image.data[i + 1] = image.data[i + 2] = v;
-    }
-  }
-  ctx.putImageData(image, 0, 0);
-  draw?.(ctx);
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
-  texture.anisotropy = 8;
-  return texture;
-}
-
-function gridGeometry(columns, rows, point) {
-  const [positions, uvs, index] = [[], [], []];
-  for (let j = 0; j <= rows; j++) {
-    for (let i = 0; i <= columns; i++) {
-      positions.push(...point(i / columns, j / rows));
-      uvs.push(i / columns, j / rows);
-    }
-  }
-  for (let j = 0; j < rows; j++) {
-    for (let i = 0; i < columns; i++) {
-      const a = j * (columns + 1) + i;
-      index.push(a, a + 1, a + columns + 1, a + 1, a + columns + 2, a + columns + 1);
-    }
-  }
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geometry.setIndex(index);
-  geometry.computeVertexNormals();
-  return geometry;
-}
-
-function makeCap() {
-  const group = new THREE.Group();
-  const color = 0x29475c;
-  const cloth = (map, more) => new THREE.MeshStandardMaterial({ color, map, bumpMap: map, bumpScale: 1.5, roughness: 0.92, side: DoubleSide, ...more });
-
-  // Six panels, each seam between two rows of stitches, and a stitched band.
-  const crownMap = twill((ctx) => {
-    for (let k = 0; k <= 6; k++) {
-      const x = (k / 6) * 1024;
-      ctx.fillStyle = 'rgb(0 0 0 / 0.5)';
-      ctx.fillRect(x - 1.5, 0, 3, 512);
-      ctx.strokeStyle = 'rgb(255 255 255 / 0.9)';
-      ctx.lineWidth = 1.6;
-      ctx.setLineDash([7, 5]);
-      for (const d of [-9, 9]) {
-        ctx.beginPath();
-        ctx.moveTo(x + d, 0);
-        ctx.lineTo(x + d, 512);
-        ctx.stroke();
-      }
-      // An eyelet in the middle of each panel.
-      ctx.setLineDash([]);
-      ctx.fillStyle = 'rgb(0 0 0 / 0.75)';
-      ctx.beginPath();
-      ctx.ellipse(x + 85, 190, 5, 7, 0, 0, 7);
-      ctx.fill();
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.ellipse(x + 85, 190, 8, 11, 0, 0, 7);
-      ctx.stroke();
-    }
-    ctx.lineWidth = 1.6;
-    ctx.setLineDash([7, 5]);
-    ctx.beginPath();
-    ctx.moveTo(0, 474);
-    ctx.lineTo(1024, 474);
-    ctx.stroke();
-  });
-  // u = 0.5 is the front, so a seam runs down the middle of it, as on most caps.
-  const crown = gridGeometry(96, 28, (u, v) => crownPoint((u - 0.5) * 2 * Math.PI, v));
-  group.add(new THREE.Mesh(crown, cloth(crownMap)));
-
-  const button = new THREE.Mesh(new THREE.SphereGeometry(0.62, 20, 12), cloth(null));
-  button.scale.y = 0.55;
-  button.position.set(0, CROWN.y + CROWN.height + 0.08, CROWN.z);
-  group.add(button);
-
-  const brimMap = twill((ctx) => {
-    ctx.strokeStyle = 'rgb(255 255 255 / 0.85)';
-    ctx.lineWidth = 2;
-    ctx.setLineDash([9, 6]);
-    for (let k = 1; k <= 6; k++) {
-      ctx.beginPath();
-      ctx.moveTo(0, 512 - k * 78);
-      ctx.lineTo(1024, 512 - k * 78);
-      ctx.stroke();
-    }
-  });
-  const brimPoint = (a, out, drop) => {
-    const angle = a * BRIM_ANGLE;
-    const [x, y, z] = crownPoint(angle, 0);
-    const reach = Math.sqrt(Math.max(0, 1 - Math.abs(a) ** 2.6));
-    return [x * (1 + 0.04 * out * reach), y - drop - out * reach * (0.8 + 0.036 * x * x), z + out * reach * 6.3];
-  };
-  const thickness = 0.2;
-  group.add(new THREE.Mesh(gridGeometry(64, 14, (u, v) => brimPoint(u * 2 - 1, v, 0)), cloth(brimMap)));
-  group.add(new THREE.Mesh(gridGeometry(64, 14, (u, v) => brimPoint(u * 2 - 1, v, thickness)), cloth(brimMap, { color: 0x1d3342 })));
-  group.add(new THREE.Mesh(gridGeometry(64, 1, (u, v) => brimPoint(u * 2 - 1, 1, v * thickness)), cloth(null)));
-  return group;
-}
-
-/* ---------- Mustache ---------- */
-
-function makeMustache() {
-  const random = dice(41);
-  const [positions, normals, colors, index] = [[], [], [], []];
-  const SEGMENTS = 5;
+// Hairs as thin tapered tubes, all in one mesh. grow(add) calls add(points, turns, width,
+// color) for the right half of the face, and each hair is mirrored to the left.
+function hairMesh(segments, grow) {
   const SIDES = 3;
-  const [dark, light] = [new THREE.Color(0x1d0f08), new THREE.Color(0x6b3d1e)];
+  const [positions, normals, colors, index] = [[], [], [], []];
   const p = new THREE.Vector3();
-  const color = new THREE.Color();
-  // The skin above the lip curves back toward the cheeks.
-  const skin = (x, y) => 5.98 - 0.24 * x * x - 0.06 * (y + 2.6) ** 2;
-
   for (const side of [-1, 1]) {
-    for (let n = 0; n < 1300; n++) {
-      // Roots fill a shape that starts under the nose and thins toward the corner.
-      const u = random() ** 0.85;
-      const x0 = -0.12 + u * 2.95;
-      const height = 0.62 * (1 - u ** 1.8) + 0.12;
-      const lift = random() * 2 - 1;
-      const y0 = -2.72 - 0.5 * u ** 1.6 + lift * height;
-      const length = (0.95 + 0.55 * random()) * (1 + 0.35 * u);
-      // Hairs fall outward, and the ones near the corner sweep up.
-      const angle = -0.62 + 0.5 * u + (random() - 0.5) * 0.35 - lift * 0.12;
-      const curl = 0.1 + 0.85 * u ** 2;
-      const volume = 0.3 + 0.32 * random() * (1 - 0.4 * u);
-      const width = 0.036 + 0.02 * random();
-      color.copy(dark).lerp(light, random() ** 2 * 0.8 + (volume - 0.3) * 0.5);
-
+    grow((points, turns, width, color) => {
       const base = positions.length / 3;
-      let [x, y, turn] = [x0, y0, angle];
-      for (let s = 0; s <= SEGMENTS; s++) {
-        const k = s / SEGMENTS;
-        const z = skin(x, y) + volume * Math.sin(Math.PI * (0.12 + 0.72 * k)) * 0.95;
+      points.forEach(([x, y, z], s) => {
+        const k = s / segments;
         const radius = width * (1 - 0.85 * k * k);
-        const across = turn + Math.PI / 2;
+        const across = turns[s] + Math.PI / 2;
         for (let e = 0; e < SIDES; e++) {
           const a = (e / SIDES) * 2 * Math.PI + Math.PI / 6;
           p.set(Math.cos(across) * Math.cos(a), Math.sin(across) * Math.cos(a), Math.sin(a));
@@ -318,11 +220,8 @@ function makeMustache() {
           const shade = 0.45 + 0.55 * k;
           colors.push(color.r * shade, color.g * shade, color.b * shade);
         }
-        x += (Math.cos(turn) * length) / SEGMENTS;
-        y += (Math.sin(turn) * length) / SEGMENTS;
-        turn += curl / SEGMENTS;
-      }
-      for (let s = 0; s < SEGMENTS; s++) {
+      });
+      for (let s = 0; s < segments; s++) {
         for (let e = 0; e < SIDES; e++) {
           const [a, b] = [base + s * SIDES + e, base + s * SIDES + ((e + 1) % SIDES)];
           // The left half is mirrored, so its triangles go the other way around.
@@ -330,7 +229,7 @@ function makeMustache() {
           else index.push(a, a + SIDES, b, b, a + SIDES, b + SIDES);
         }
       }
-    }
+    });
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -340,6 +239,74 @@ function makeMustache() {
   const group = new THREE.Group();
   group.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, side: DoubleSide })));
   return group;
+}
+
+// Full and natural.
+function makeMustache() {
+  const random = dice(41);
+  const SEGMENTS = 5;
+  const [dark, light, color] = [new THREE.Color(0x1d0f08), new THREE.Color(0x6b3d1e), new THREE.Color()];
+  return hairMesh(SEGMENTS, (add) => {
+    for (let n = 0; n < 1300; n++) {
+      // Roots fill a shape that starts under the nose and thins toward the corner.
+      const u = random() ** 0.85;
+      const height = 0.62 * (1 - u ** 1.8) + 0.12;
+      const lift = random() * 2 - 1;
+      let x = -0.12 + u * 2.95;
+      let y = -2.72 - 0.5 * u ** 1.6 + lift * height;
+      const length = (0.95 + 0.55 * random()) * (1 + 0.35 * u);
+      // Hairs fall outward, and the ones near the corner sweep up.
+      let turn = -0.62 + 0.5 * u + (random() - 0.5) * 0.35 - lift * 0.12;
+      const curl = 0.1 + 0.85 * u ** 2;
+      const volume = 0.3 + 0.32 * random() * (1 - 0.4 * u);
+      const width = 0.036 + 0.02 * random();
+      color.copy(dark).lerp(light, random() ** 2 * 0.8 + (volume - 0.3) * 0.5);
+      const [points, turns] = [[], []];
+      for (let s = 0; s <= SEGMENTS; s++) {
+        points.push([x, y, skin(x, y) + volume * Math.sin(Math.PI * (0.12 + 0.72 * (s / SEGMENTS))) * 0.95]);
+        turns.push(turn);
+        x += (Math.cos(turn) * length) / SEGMENTS;
+        y += (Math.sin(turn) * length) / SEGMENTS;
+        turn += curl / SEGMENTS;
+      }
+      add(points, turns, width, color);
+    }
+  });
+}
+
+// Parted in the middle, combed along one line and waxed into upturned points.
+function makeWaxed() {
+  const random = dice(77);
+  const SEGMENTS = 7;
+  const [dark, light, silver, color] = [new THREE.Color(0x1a100b), new THREE.Color(0x4d2f1c), new THREE.Color(0x9a8f84), new THREE.Color()];
+  const line = new THREE.CatmullRomCurve3([
+    [0.1, -2.5], [0.9, -2.72], [1.9, -3.08], [2.9, -3.2], [3.7, -2.82], [4.05, -2.2],
+  ].map(([x, y]) => new THREE.Vector3(x, y, 0)));
+  const [on, along] = [new THREE.Vector3(), new THREE.Vector3()];
+  return hairMesh(SEGMENTS, (add) => {
+    for (let n = 0; n < 1100; n++) {
+      const start = random() ** 1.25 * 0.72;
+      const length = 0.2 + 0.2 * random() + 0.08 * start;
+      const lane = random() * 2 - 1; // Which side of the line this hair keeps to.
+      const lift = random();
+      const gray = random() < 0.07;
+      color.copy(dark).lerp(gray ? silver : light, gray ? 0.6 : random() ** 1.6);
+      const [points, turns] = [[], []];
+      for (let s = 0; s <= SEGMENTS; s++) {
+        const t = Math.min(1, start + (length * s) / SEGMENTS);
+        line.getPoint(t, on);
+        line.getTangent(t, along);
+        // Fullest a third of the way, then narrowing to the point.
+        const body = 0.5 * Math.sin(Math.PI * Math.min(1, 0.2 + t * 0.9)) ** 0.9 * (1 - t) ** 0.35 + 0.035;
+        const [x, y] = [on.x - along.y * lane * body, on.y + along.x * lane * body];
+        const round = Math.sqrt(Math.max(0, 1 - lane * lane));
+        // The points stand clear of the cheek.
+        points.push([x, y, skin(Math.min(x, 2.7), y) + 0.12 + body * round * (0.55 + 0.55 * lift) + Math.max(0, x - 2.7) * -0.25]);
+        turns.push(Math.atan2(along.y, along.x));
+      }
+      add(points, turns, 0.034 + 0.016 * random(), color);
+    }
+  });
 }
 
 /* ---------- The head they sit on ---------- */
@@ -354,8 +321,8 @@ function faceGeometry({ positions, indices }, push) {
   return geometry;
 }
 
-// Invisible, but hides what goes behind the real head: the far side of the cap, the
-// temples, a lens behind the nose.
+// Invisible, but hides what goes behind the real head: the temples, or a lens behind
+// the nose.
 function makeOccluder(face) {
   const nothing = new THREE.MeshBasicMaterial({ colorWrite: false, side: DoubleSide });
   const group = new THREE.Group();
@@ -365,20 +332,6 @@ function makeOccluder(face) {
   group.add(new THREE.Mesh(faceGeometry(face, -0.25), nothing), skull);
   for (const mesh of group.children) mesh.renderOrder = -5;
   return group;
-}
-
-// The shade the brim throws on the forehead.
-function makeShade(face) {
-  return new THREE.Mesh(faceGeometry(face, 0.02), new THREE.ShaderMaterial({
-    ...MULTIPLY, side: FrontSide,
-    uniforms: { u_amount: { value: 1 } },
-    vertexShader: 'varying vec3 v_at; void main() { v_at = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-    fragmentShader: `varying vec3 v_at; uniform float u_amount;
-      void main() {
-        float dark = smoothstep(2.6, 6.8, v_at.y + 0.05 * v_at.x * v_at.x * 0.4) * (1.0 - smoothstep(5.2, 7.4, abs(v_at.x)));
-        gl_FragColor = vec4(mix(vec3(1.0), vec3(0.42, 0.38, 0.4), dark * u_amount), 1.0);
-      }`,
-  }));
 }
 
 // A dim room with a big soft light in front, for the reflections.
@@ -410,11 +363,14 @@ function follow(current, target, dt, speed, still, quick) {
 }
 
 // Faces differ from the canonical one, so each piece slides to where its own landmarks are.
-const ANCHORS = { glasses: [168, 33, 263, 133, 362], cap: [10, 151, 54, 284], mustache: [164, 2] };
+const EYES = [168, 33, 263, 133, 362];
+const LIP = [164, 2];
+const ANCHORS = { glasses: EYES, round: EYES, mustache: LIP, waxed: LIP };
 
 export const PIECES = Object.keys(ANCHORS);
 
 export async function createGear(canvas) {
+  const trackerCanvas = document.createElement('canvas');
   const [tracker, face] = await Promise.all([
     FaceLandmarker.createFromOptions({
       wasmLoaderPath: at('vendor/mediapipe/vision_wasm_internal.js'),
@@ -422,7 +378,7 @@ export async function createGear(canvas) {
     }, {
       // The CPU gives the same answer everywhere; iPhones have had trouble with the GPU.
       baseOptions: { modelAssetPath: at('vendor/mediapipe/face_landmarker.task'), delegate: 'CPU' },
-      runningMode: 'VIDEO', numFaces: 1, outputFacialTransformationMatrixes: true,
+      canvas: trackerCanvas, runningMode: 'VIDEO', numFaces: 1, outputFacialTransformationMatrixes: true,
     }),
     fetch(at('vendor/mediapipe/canonical-face.json')).then((response) => response.json()),
   ]);
@@ -451,10 +407,8 @@ export async function createGear(canvas) {
 
   const flip = new THREE.Group(); // Mirrors the head when the camera is mirrored.
   const head = new THREE.Group();
-  const shade = makeShade(face);
-  shade.renderOrder = 1;
-  const pieces = { glasses: makeGlasses(), cap: makeCap(), mustache: makeMustache() };
-  head.add(makeOccluder(face), shade, ...Object.values(pieces));
+  const pieces = { glasses: makeGlasses(BOLD), round: makeGlasses(ROUND), mustache: makeMustache(), waxed: makeWaxed() };
+  head.add(makeOccluder(face), ...Object.values(pieces));
   flip.add(head);
   scene.add(flip);
 
@@ -508,7 +462,7 @@ export async function createGear(canvas) {
         dy += wanted.y / ANCHORS[name].length;
       }
       // The lip moves with speech, so the mustache follows it faster.
-      const ease = fresh ? 1 : 1 - Math.exp(-dt * (name === 'mustache' ? 25 : 8));
+      const ease = fresh ? 1 : 1 - Math.exp(-dt * (ANCHORS[name] === LIP ? 25 : 8));
       slide[name].x += (THREE.MathUtils.clamp(dx, -1.5, 1.5) - slide[name].x) * ease;
       slide[name].y += (THREE.MathUtils.clamp(dy, -1.5, 1.5) - slide[name].y) * ease;
     }
@@ -538,7 +492,7 @@ export async function createGear(canvas) {
   }
 
   // Draws the bubble in `source` with the pieces in `worn` on top. False if it can't.
-  function draw(source, worn, mirrored, now) {
+  function draw(source, worn, mirrored, now, limit) {
     const dt = Math.min(0.1, Math.max(0.001, (now - last) / 1000));
     last = now;
     // On a slow device, find the face in every other frame, so the video keeps moving.
@@ -550,7 +504,8 @@ export async function createGear(canvas) {
     }
     meterLight(now);
 
-    if (canvas.width !== source.width || canvas.height !== source.height) renderer.setSize(source.width, source.height, false);
+    const size = Math.min(source.width, limit);
+    if (canvas.width !== size) renderer.setSize(size, size, false);
     if (!backdrop || backdrop.image !== source || backdrop.userData.size !== source.width) {
       backdrop?.dispose();
       backdrop = new THREE.CanvasTexture(source);
@@ -578,11 +533,9 @@ export async function createGear(canvas) {
       const piece = pieces[name];
       piece.visible = k > 0;
       piece.scale.setScalar(0.7 + 0.3 * k);
-      // They come on from above, or from the front.
-      piece.position.set(slide[name].x, slide[name].y + (1 - k) * (name === 'cap' ? 6 : 2), (1 - k) * 3);
+      // They come on from the front.
+      piece.position.set(slide[name].x, slide[name].y + (1 - k) * 2, (1 - k) * 3);
     }
-    shade.visible = amount.cap > 0;
-    shade.material.uniforms.u_amount.value = amount.cap;
     renderer.render(scene, camera);
     return !renderer.getContext().isContextLost();
   }
@@ -599,5 +552,15 @@ export async function createGear(canvas) {
   renderer.render(scene, camera);
   back.visible = true;
 
-  return { look, draw, busy };
+  // Gives everything back now, instead of whenever the browser gets to it.
+  function close() {
+    tracker.close();
+    backdrop?.dispose();
+    renderer.dispose();
+    renderer.forceContextLoss();
+    trackerCanvas.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
+    for (const used of [frame, meter]) used.width = used.height = 0;
+  }
+
+  return { look, draw, busy, close };
 }

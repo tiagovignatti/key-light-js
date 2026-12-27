@@ -945,6 +945,29 @@ label.section-title {
   margin-top: 5px;
 }
 
+.trouble {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgb(179 38 30 / 0.35);
+}
+
+.trouble button {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--well-hover);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.panel .text-btn {
+  padding: 0;
+  background: none;
+  color: var(--ink);
+  text-decoration: underline;
+}
+
 /* Everything recorded and not deleted yet. */
 .takes-body:not(.open) {
   display: none;
